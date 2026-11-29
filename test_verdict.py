@@ -1,0 +1,36 @@
+"""Tests for the plain BET / STRONG BET / FADE / PASS verdict."""
+import unittest
+
+import pandas as pd
+
+import verdict as v
+
+
+class TestVerdict(unittest.TestCase):
+    def test_levels(self):
+        self.assertEqual(v.verdict("Over", -120, "Agrees", 1.8, -3.0)["level"], v.BET)
+        self.assertEqual(v.verdict("Over", -120, "Agrees", 2.5, -3.0)["level"], v.BET)                 # 2.5 is inside the rule
+        self.assertEqual(v.verdict("Under", -135, "Agrees", -2.0, 1.2)["level"], v.STRONG)          # + blended EV
+        self.assertEqual(v.verdict("Over", -110, "Agrees", 3.4, 2.0)["level"], v.FADE)              # gap too big
+        self.assertEqual(v.verdict("Over", 125, "Agrees", 1.0, 5.0)["level"], v.FADE)               # plus money beats everything
+        self.assertEqual(v.verdict("Over", -110, "Disagrees", -2.0, None)["level"], v.FADE)
+        self.assertEqual(v.verdict("Over", -110, "Flat", 0.3, None)["level"], v.FADE)
+        self.assertEqual(v.verdict("Over", -110, None, None, None)["level"], v.PASS)
+        self.assertEqual(v.verdict("Over", -110, "No Pinnacle", None, None)["level"], v.PASS)
+        self.assertEqual(v.verdict("Over", -110, "Different line", None, None)["level"], v.PASS)
+        self.assertIn("Don't flip", v.verdict("Over", -110, "Disagrees", -2.0)["why"])
+        self.assertEqual(v.verdict("Under", -130, "Agrees", 1.0)["headline"], "✅ BET: Under at -130")
+
+    def test_column_and_render(self):
+        d = pd.DataFrame({"SIDE": ["Over", "Under"], "ODDS": [-110, 140], "PIN": ["Agrees", "Agrees"], "PIN_GAP": [1.0, 1.0], "EV": [-1, 3]})
+        self.assertEqual(list(v.column(d["SIDE"], d["ODDS"], d["PIN"], d["PIN_GAP"], d["EV"])), [v.BET, v.FADE])
+        calls = []
+        st = type("St", (), {nm: (lambda n_: (lambda *a, **k: calls.append(n_)))(nm) for nm in ("success", "error", "warning")})()
+        for want, args in (("success", ("Over", -110, "Agrees", 1.0)), ("error", ("Over", 120, "Agrees", 1.0)),
+                           ("warning", ("Over", -110, None, None))):
+            v.render(st, v.verdict(*args))
+            self.assertEqual(calls[-1], want)
+
+
+if __name__ == "__main__":
+    unittest.main()
