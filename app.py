@@ -5,7 +5,7 @@ import re
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dc_replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -1722,8 +1722,8 @@ def shadow_projection(stat_col: str, played: pd.DataFrame, cur: pd.DataFrame, pr
                        pri["MINUTES"].to_numpy(float), pw[0])
         att, _ = simulate_with_minutes(mu_a, proj.minutes, m_sd, cv_a, est, True)
         p, n_eff = _shot_pct(played, pri, "3-POINTERS MADE", "3PA", "3")
-        return shadow_models.summarize(shadow_models.makes_from_attempts(att, p, n_eff), float(line), attempts=float(np.mean(att)),
-                                       pct=p * 100.0)
+        draws = shadow_models.makes_from_attempts(att, p, n_eff)
+        return {**shadow_models.summarize(draws, float(line), attempts=float(np.mean(att)), pct=p * 100.0), "_draws": draws}
     if stat_col == shadow_models.POINTS and shadow_models.has_shots(cur, pri):
         mu = {c: _shot_mean(c, cur, pri, proj, pw, mult, inj_out) for c in ("FGA", "3PA", "FTA")}
         cv_f = rate_cv(cur["FGA"].to_numpy(float), cur["MINUTES"].to_numpy(float), pri["FGA"].to_numpy(float),
@@ -1891,7 +1891,7 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
         p_over, p_under = float(np.mean(sims > line)), float(np.mean(sims < line))
         decided = max(p_over + p_under, 1e-9)
         shadow = None
-        if stat_col in (shadow_models.THREES, shadow_models.POINTS):     # shadow test only: never changes the pick
+        if stat_col in (shadow_models.THREES, shadow_models.POINTS):     # points: shadow test only; threes: the live model (below)
             try:
                 s_sd = minutes_range["sd"] if minutes_range else minutes_sd(cur["MINUTES"].to_numpy(float), pri["MINUTES"].to_numpy(float),
                                                                             proj.minutes, inj_out["minutes_extra"], False)
@@ -1900,6 +1900,17 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
                                            float(line), s_sd, s_est)
             except Exception:
                 shadow = None
+        threes_model = None
+        if stat_col == shadow_models.THREES and THREES_SHOT_MODEL and shadow and "_draws" in shadow:
+            # Threes = attempts x make % (won its shadow test: 160 graded props, Nov 2026). The old per-minute model is retired.
+            sims = shadow["_draws"]
+            p_over, p_under = float(np.mean(sims > line)), float(np.mean(sims < line))
+            decided = max(p_over + p_under, 1e-9)
+            proj = dc_replace(proj, mu=float(np.mean(sims)), sigma=float(np.std(sims)))
+            threes_model = {"attempts": shadow.get("attempts"), "pct": shadow.get("pct")}
+            shadow = None                                   # nothing left to shadow-test for threes
+        if shadow:
+            shadow.pop("_draws", None)
         dv_over, dv_under = devig(over_odds, under_odds)
         ev_over = p_over * payout(over_odds) - p_under
         ev_under = p_under * payout(under_odds) - p_over
@@ -1948,6 +1959,9 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
             warnings.insert(0, role)
         if role_note:
             warnings.insert(0, role_note)
+        if threes_model:
+            warnings.append(f"🎯 Threes model: about {threes_model['attempts']:.1f} three-point attempts × a {threes_model['pct']:.1f}% "
+                            "make rate (this season's %, pulled toward last season and the league, since 3P% takes hundreds of tries to trust).")
         if rank_note == RANK_FAILED:
             warnings.append("Opponent-vs-position rank unavailable: the league data didn't load. The projection is unaffected; "
                             "refresh or re-evaluate to retry.")
@@ -1965,7 +1979,7 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
             "days_rest": days_rest, "warnings": warnings, "mu": proj.mu, "sides": sides,
             "context_checks": context_checks, "this_season": this_season, "six_point": six,
             "role_shift": {"auto": shift, "manual": manual_role, "weights": pw} if role_note else None,
-            "shadow": shadow, "rank_note": rank_note,
+            "shadow": shadow, "rank_note": rank_note, "threes_model": threes_model,
             "prior_share": {"rate": proj.share_rate, "minutes": proj.share_min},
             "own_b2b": {"status": own_state, "mult": own_mult, "calibrated": bool(b2b_effects)},
             "b2b_calibrated": bool(b2b_effects),
@@ -2666,6 +2680,7 @@ def load_position_ranks() -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["OPP", "GROUP", "STAT", "I_POS", "N", "RANK"])
 
 
+THREES_SHOT_MODEL = True        # 3-pointers made = simulated attempts x shrunk make % (False = the old per-minute model)
 RANK_FAILED = "league data didn't load: refresh to retry"
 RANK_RETRY_AFTER_S = 300.0       # after a failed load, skip the league table for 5 min so one scan doesn't retry it for every prop
 _RANK_FAIL: Dict[str, float] = {}
