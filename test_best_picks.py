@@ -309,6 +309,8 @@ class TestHideNegativeEv(unittest.TestCase):
         self.assertEqual(len(st2.dataframe.call_args[0][0]), 2)                        # unticked: both shown
 
     def test_all_hidden_message(self):
+        import verdict as _vd
+        _vd.SPORT = "NBA"
         rows = [row("Minus", SIX=6, rank=1, **{"EV_%": -3.0})]
         st = fake_st(view=bp.VIEW_SHARP)
         st.session_state.update(bp_rows=rows, bp_time=0.0)
@@ -327,6 +329,8 @@ class TestPinnacleViews(unittest.TestCase):
         self.assertEqual(list(r["PLAYER"]), ["Agree2", "HighPin", "Agree5"])                   # smallest gap first
 
     def test_agrees_view_keeps_negative_ev_small_gaps_and_hides_plus_money(self):
+        import verdict as _vd
+        _vd.SPORT = "NBA"
         rows = [row("Small", PIN="Agrees", PIN_GAP=1.2, PIN_EV=-3.0, **{"EV_%": -5.0}),
                 row("Mid", PIN="Agrees", PIN_GAP=2.4, PIN_EV=-1.0, **{"EV_%": -4.0}),
                 row("Dog", PIN="Agrees", PIN_GAP=1.0, PIN_EV=2.0, ODDS=135, **{"EV_%": -2.0}),
@@ -373,6 +377,8 @@ class TestPinnacleViews(unittest.TestCase):
         self.assertEqual(bp.VIEWS[0], bp.VIEW_ALL)                                     # All ranked picks is the default again
 
     def test_big_gaps_hidden_in_agrees_view_but_saved(self):
+        import verdict as _vd
+        _vd.SPORT = "NBA"
         saved = []
         st = fake_st(pressed={"bp_refresh"}, view=bp.VIEW_PIN)
         kw = dict(stats=["Points"], default_stats=["Points"], list_games=lambda: GAMES, fetch_board=lambda g, s: board(),
@@ -389,7 +395,22 @@ class TestPinnacleViews(unittest.TestCase):
         bp.render(st2, **kw)
         self.assertEqual(len(st2.dataframe.call_args[0][0]), 3)                                  # unticked: all three agrees
 
+    def test_nfl_agrees_view_keeps_big_gaps(self):
+        import verdict as _vd
+        _vd.SPORT = "NFL"
+        try:
+            st = fake_st(view=bp.VIEW_PIN)
+            st.session_state.update(bp_rows=self.ROWS, bp_time=0.0)
+            bp.render(st, stats=["Points"], default_stats=["Points"], list_games=lambda: GAMES, fetch_board=lambda g, s: board(),
+                      evaluate=lambda g, s, name, line, over, under: None)
+            self.assertEqual(len(st.dataframe.call_args[0][0]), 3)                                # no gap cap in NFL
+            self.assertFalse(any(c.kwargs.get("key") == "bp_hide_big" for c in st.checkbox.call_args_list))
+        finally:
+            _vd.SPORT = "NBA"
+
     def test_big_gap_marked_in_display(self):
+        import verdict as _vd
+        _vd.SPORT = "NBA"
         d = bp.display(bp.pinnacle_agrees(self.ROWS))
         pins = list(d["PIN"])
         self.assertEqual(sum("⚠️ big gap: check news" in p for p in pins), 2)                  # 3 and 5 pts; not the 2-pt one
