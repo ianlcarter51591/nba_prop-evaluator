@@ -133,7 +133,8 @@ def rank_picks(rows: Sequence[Mapping[str, Any]], w_model: float = DEFAULT_WEIGH
     d = d.sort_values(["SCORE", "EV_%"], ascending=[False, False]).reset_index(drop=True)
     d["RANK"] = np.arange(1, len(d) + 1)
     import verdict
-    d["VERDICT"] = verdict.column(d["SIDE"], d["ODDS"], d["PIN"], d["PIN_GAP"], d["EV_%"], d["STAT"])
+    d["VERDICT"] = verdict.column(d["SIDE"], d["ODDS"], d["PIN"], d["PIN_GAP"], d["EV_%"], d["STAT"],
+                                  model_edge=pd.to_numeric(d["P_MODEL"], errors="coerce") - pd.to_numeric(d["P_MARKET"], errors="coerce"))
     return d[ROW_COLS + extra]
 
 
@@ -461,7 +462,7 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
             else:
                 _clickable_table(st, shown, ranked.head(top), open_pick)
             st.caption("VERDICT: ✅ BET / ⭐ STRONG BET = Pinnacle agrees by 2.5 pts or less at minus odds (the rule that won 62% in your graded NBA "
-                       "props); 🚫 FADE = this kind of pick has lost money, don't bet it (and don't flip sides); ⏸️ PASS = no Pinnacle price to judge. "
+                       "props; ⭐ = the model also leans that way by 5-15 pts, the best group in NBA); 🚫 FADE = this kind of pick has lost money, don't bet it (and don't flip sides); ⏸️ PASS = no Pinnacle price to judge. "
                        "BLEND_% = your model's chance blended with the market; EV_% = what a bet at DraftKings' price is worth at that chance. "
                        "OPP_VS_POS: opponent and its rank vs this position for this stat (#1 = allows the most). PIN = Pinnacle cross-check for that side."
                        + {VIEW_SHARP: " Showing every 5/6 and 6/6 prop with a top-third matchup" + (" and positive EV." if hide_neg else "."),
