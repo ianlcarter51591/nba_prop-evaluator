@@ -3095,7 +3095,7 @@ def render_verdict(res: Dict[str, Any], stat: str, line: float, over: float, und
         ev = (prop_review.blend_sides(res, float(_blend_info()["w"])).get(side) or {}).get("ev_blend")
     except Exception:
         ev = None
-    verdict.render(st, verdict.verdict(side, over if side in ("Over", "Yes") else under, a.get("FLAG"), a.get("GAP_PP"), ev))
+    verdict.render(st, verdict.verdict(side, over if side in ("Over", "Yes") else under, a.get("FLAG"), a.get("GAP_PP"), ev, stat))
 
 
 def render_pin_panel(res: Dict[str, Any], ctx: Dict[str, Any]) -> None:
