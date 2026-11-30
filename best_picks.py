@@ -133,7 +133,7 @@ def rank_picks(rows: Sequence[Mapping[str, Any]], w_model: float = DEFAULT_WEIGH
     d = d.sort_values(["SCORE", "EV_%"], ascending=[False, False]).reset_index(drop=True)
     d["RANK"] = np.arange(1, len(d) + 1)
     import verdict
-    d["VERDICT"] = verdict.column(d["SIDE"], d["ODDS"], d["PIN"], d["PIN_GAP"], d["EV_%"])
+    d["VERDICT"] = verdict.column(d["SIDE"], d["ODDS"], d["PIN"], d["PIN_GAP"], d["EV_%"], d["STAT"])
     return d[ROW_COLS + extra]
 
 
@@ -364,8 +364,10 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
         "Hide plus-money picks (+100 or longer)", value=True, key="bp_hide_plus",
         help="Plus-money sides won 37% and lost 22% in your graded props (Nov 19-28), on nearly every stat: the model is overconfident on "
              "longshots. Hidden picks are still saved for grading."))
-    hide_big = view_name == VIEW_PIN and bool(st.checkbox(
-        f"Hide Pinnacle gaps over {BIG_GAP_PP:g} pts", value=True, key="bp_hide_big",
+    import verdict
+    cap = verdict.gap_cap()                  # NBA 2.5; NFL None (big gaps didn't lose there): no box
+    hide_big = view_name == VIEW_PIN and cap is not None and bool(st.checkbox(
+        f"Hide Pinnacle gaps over {cap:g} pts", value=True, key="bp_hide_big",
         help="In your graded props, agrees picks with gaps over 2.5 points lost money (usually news, a stale line or a rough line conversion), "
              "while gaps of 2.5 or less won 62%. Hidden picks are still saved; Daily results → 'Pinnacle agrees, gap over 2.5' shows how they do."))
     c7, c8 = st.columns(2)
@@ -427,7 +429,7 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
             n_hidden = int((~ev_ok).sum()) if hide_neg else 0
             ranked = view_rows[ev_ok].reset_index(drop=True) if hide_neg else view_rows
             if hide_big:
-                big = pd.to_numeric(ranked["PIN_GAP"], errors="coerce").abs() > BIG_GAP_PP
+                big = pd.to_numeric(ranked["PIN_GAP"], errors="coerce").abs() > cap
                 n_big = int(big.sum())
                 ranked = ranked[~big].reset_index(drop=True)
             top = max(len(ranked), 1)
