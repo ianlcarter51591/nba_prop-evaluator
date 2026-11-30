@@ -383,7 +383,7 @@ def render_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAME_DAT
 # ====================================================================================================
 
 BREAK_EVEN = 100.0 * 110.0 / 210.0
-FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
+FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Rookies (no last season)", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
 
 
 def _regrade(p: pd.DataFrame, side: pd.Series, price: Any) -> pd.DataFrame:
@@ -472,6 +472,8 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
         gap = pd.to_numeric(d["PIN_P_SIDE"], errors="coerce") - pd.to_numeric(d["DK_P_SIDE"], errors="coerce")
         lv = verdict.column(d["SHOWN_SIDE"].astype(str), _shown_odds(d), d["PIN_FLAG"], gap, pd.Series(np.nan, index=d.index), d["STAT"])
         return d[lv.isin([verdict.BET, verdict.STRONG])]
+    if how == "Rookies (no last season)":
+        return d[d["ROOKIE"].fillna("").astype(str).eq("Y")] if "ROOKIE" in d.columns else d.iloc[0:0]
     if how == "Plus-money picks":
         return d[_shown_odds(d) >= 100]
     if how in ("Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds"):
@@ -657,6 +659,9 @@ def render_daily(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: s
                                                          "less, graded on that side, 1 unit each at the saved DraftKings price.",
                        "Pinnacle agrees, gap over 2.5": "The big-gap Pinnacle-agrees props Best Picks hides by default. If these keep losing, "
                                                         "hiding them is right.",
+                       "Rookies (no last season)": "Props on players with no last-season NBA games (saved from Nov 29 on). In "
+                                                   "Nov 19-28 rookie Unders won (+6%, 131 picks) and rookie Overs lost (-22%, 49): "
+                                                   "watch whether that holds before changing the verdict.",
                        "Plus-money picks": "Sides shown at +100 or longer, which Best Picks now hides by default. If these keep losing, "
                                            "hiding them is right.",
                        "Best Picks: Pinnacle agrees": "Props where Pinnacle rated the ranked side more likely than DraftKings in the last Best Picks "
