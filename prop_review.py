@@ -383,7 +383,7 @@ def render_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAME_DAT
 # ====================================================================================================
 
 BREAK_EVEN = 100.0 * 110.0 / 210.0
-FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Rookies (no last season)", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
+FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Rookies (no last season)", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
 
 
 def _regrade(p: pd.DataFrame, side: pd.Series, price: Any) -> pd.DataFrame:
@@ -464,14 +464,18 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
         return as_best_picks(d, False, sharp_only=True, ev="+")
     if how == "Best Picks 5/6+ & matchup, negative EV":
         return as_best_picks(d, False, sharp_only=True, ev="-")
-    if how == "Verdict: BET picks (current rule)":
+    if how in ("Verdict: BET picks (current rule)", "Verdict: STRONG BET only"):
         need = {"PIN_FLAG", "PIN_P_SIDE", "DK_P_SIDE", "SHOWN_SIDE", "STAT"}
         if not need <= set(d.columns):
             return d.iloc[0:0]
         import verdict
         gap = pd.to_numeric(d["PIN_P_SIDE"], errors="coerce") - pd.to_numeric(d["DK_P_SIDE"], errors="coerce")
-        lv = verdict.column(d["SHOWN_SIDE"].astype(str), _shown_odds(d), d["PIN_FLAG"], gap, pd.Series(np.nan, index=d.index), d["STAT"])
-        return d[lv.isin([verdict.BET, verdict.STRONG])]
+        over = d["SHOWN_SIDE"].astype(str).str.lower().isin(["over", "yes"])
+        col = lambda c: pd.to_numeric(d[c], errors="coerce") if c in d.columns else pd.Series(np.nan, index=d.index)
+        edge = pd.Series(np.where(over, col("P_OVER") - col("PM_OVER"), col("P_UNDER") - col("PM_UNDER")), index=d.index)
+        lv = verdict.column(d["SHOWN_SIDE"].astype(str), _shown_odds(d), d["PIN_FLAG"], gap, pd.Series(np.nan, index=d.index), d["STAT"],
+                            model_edge=edge)
+        return d[lv.isin([verdict.STRONG] if how.endswith("only") else [verdict.BET, verdict.STRONG])]
     if how == "Rookies (no last season)":
         return d[d["ROOKIE"].fillna("").astype(str).eq("Y")] if "ROOKIE" in d.columns else d.iloc[0:0]
     if how == "Plus-money picks":
@@ -649,6 +653,8 @@ def render_daily(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: s
                                                          "graded on that side, 1 unit each at the saved price.",
                        "Best Picks 5/6+ & matchup, negative EV": "The 5/6 and 6/6 matchup picks hidden for negative EV: if these lose money, hiding "
                                                                  "them is right; if they win, the EV numbers are off.",
+                       "Verdict: STRONG BET only": "Only the ⭐ STRONG BET picks (NBA: Pinnacle agrees and the model leans the same way "
+                                                   "by 5-15 points). If these keep beating plain BETs, size them up a little.",
                        "Verdict: BET picks (current rule)": "Every prop the verdict box would call ✅ BET (or ⭐ STRONG BET), graded on that "
                                                             "side at the saved DraftKings price. This is the number that tells you whether "
                                                             "the rule keeps working.",
