@@ -41,7 +41,6 @@ def _startup_problems() -> List[str]:
                        ("best_picks", ("render", "make_row", "rank_picks", "selected_row", "cap_per_game", "sharp_picks")),
                        ("prop_review", ("fit_blend", "blend", "render_blend_banner", "render_calibration", "record_close", "compute_clv", "clv_summary", "render_clv", "render_daily", "day_counts", "graded_days")),
                        ("verdict", ("verdict", "column", "render")),
-                       ("live_refresh", ("find_event", "find_row", "movement")),
                        ("shadow_models", ("shrunk_pct", "makes_from_attempts", "summarize", "has_attempts", "has_shots",
                                           "usage_cv", "simulate_points", "compare", "render")),
                        ("shared_ui", ("render_storage_status", "render_validation", "render_parlay", "render_place_bet", "render_favorites", "render_star_button", "clickable_table", "render_tracked_place_bet"))):
@@ -84,7 +83,6 @@ import best_picks
 import prop_review
 import shadow_models
 import verdict
-import live_refresh
 
 DATE_COL_CLV = "GAME_DATE"
 import shared_ui
@@ -3099,54 +3097,6 @@ def pin_assessment(res: Dict[str, Any], stat_label: str, line: float, over: floa
     return pin_check.for_player(ss.get("pin_summary"), str(res.get("player_name", "")), float(line), float(over), float(under), str(side), stat=stat_label)
 
 
-def refresh_prop() -> None:
-    """Button callback: pull this prop's current DraftKings + Pinnacle price (one market, about 1 credit) and re-evaluate on it."""
-    ss = st.session_state
-    ctx, res = ss.get("last_ctx") or {}, ss.get("last_res") or {}
-    stat, player = str(ctx.get("stat", "")), str(res.get("player_name") or ctx.get("player", ""))
-    market, api_key = ODDS_API_MARKETS.get(stat), _secret("ODDS_API_KEY")
-    gd = ctx.get("game_date")
-    day = gd.isoformat() if hasattr(gd, "isoformat") else (str(gd) if gd else None)
-    try:
-        if not market or not api_key:
-            raise RuntimeError("this stat has no DraftKings market, or the Odds API key is missing")
-        events, err = list_nba_events(api_key)                  # the game list costs no credits
-        if err:
-            raise RuntimeError(err)
-        try:
-            own = player_team_name(player)
-        except Exception:
-            own = None
-        ev = live_refresh.find_event(events, [ctx.get("opponent"), own], day)
-        if ev is None:
-            raise RuntimeError("couldn't find this player's game in the Odds API list (pick the game in Step 2 and try again)")
-        (board, err), _ = odds_credits.fetch_cached(("NBA", ev["id"], market, True), lambda: fetch_nba_prop_board(ev["id"], market, api_key, True),
-                                                    lambda v: v[1] is None and not v[0].empty, refresh=True)
-        if err:
-            raise RuntimeError(odds_credits.friendly_error(err))
-        dk, pin_df = pin_check.split(board, "Book")
-        ss["pin_summary"], ss["pin_stat"] = (summarize_board(pin_df) if not pin_df.empty else pd.DataFrame()), stat
-        row = live_refresh.find_row(summarize_board(dk), player)
-        if row is None:
-            ss["refresh_msg"] = ("warning", f"DraftKings no longer lists {player} {stat}: the prop may be pulled or locked.")
-            return
-        moved = live_refresh.movement(ctx, row)
-        _queue_open(player, stat, row["Line"], row["Over"], row["Under"], ctx.get("opponent"), day or "")
-        ss["refresh_msg"] = (("warning", "⚠️ The game has started: these are LIVE prices, and the verdict is built for pregame bets. "
-                              f"🔄 {moved}.") if ev["started"] else ("success", f"🔄 Fresh DraftKings price: {moved}. Re-evaluated below."))
-    except Exception as e:
-        ss["refresh_msg"] = ("error", f"Couldn't refresh: {str(e)[:160]}")
-
-
-def render_refresh() -> None:
-    """The refresh button and the result of the last refresh."""
-    msg = st.session_state.pop("refresh_msg", None)
-    if msg:
-        getattr(st, msg[0])(msg[1])
-    st.button("🔄 Refresh this prop's line (about 1 credit)", key="refresh_prop", on_click=refresh_prop,
-              help="Pulls DraftKings' and Pinnacle's current price for just this prop and re-runs the evaluation and the verdict.")
-
-
 def render_verdict(res: Dict[str, Any], stat: str, line: float, over: float, under: float) -> None:
     """The plain BET / STRONG BET / FADE / PASS box at the top of an evaluation (rule and evidence in verdict.py)."""
     side = (res.get("six_point") or {}).get("best") or res.get("best_side") or "Over"
@@ -3643,7 +3593,6 @@ def main() -> None:
         if ss.get("last_err"):
             st.error(ss["last_err"])
         elif ss.get("last_res"):
-            render_refresh()
             render_verdict(ss["last_res"], ss["last_ctx"].get("stat", ""), ss["last_ctx"].get("line", 0.0),
                            ss["last_ctx"].get("over", -110), ss["last_ctx"].get("under", -110))
             render_pin_panel(ss["last_res"], ss["last_ctx"])
