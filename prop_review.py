@@ -383,7 +383,7 @@ def render_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAME_DAT
 # ====================================================================================================
 
 BREAK_EVEN = 100.0 * 110.0 / 210.0
-FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
+FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
 
 
 def _regrade(p: pd.DataFrame, side: pd.Series, price: Any) -> pd.DataFrame:
@@ -464,6 +464,14 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
         return as_best_picks(d, False, sharp_only=True, ev="+")
     if how == "Best Picks 5/6+ & matchup, negative EV":
         return as_best_picks(d, False, sharp_only=True, ev="-")
+    if how == "Verdict: BET picks (current rule)":
+        need = {"PIN_FLAG", "PIN_P_SIDE", "DK_P_SIDE", "SHOWN_SIDE", "STAT"}
+        if not need <= set(d.columns):
+            return d.iloc[0:0]
+        import verdict
+        gap = pd.to_numeric(d["PIN_P_SIDE"], errors="coerce") - pd.to_numeric(d["DK_P_SIDE"], errors="coerce")
+        lv = verdict.column(d["SHOWN_SIDE"].astype(str), _shown_odds(d), d["PIN_FLAG"], gap, pd.Series(np.nan, index=d.index), d["STAT"])
+        return d[lv.isin([verdict.BET, verdict.STRONG])]
     if how == "Plus-money picks":
         return d[_shown_odds(d) >= 100]
     if how in ("Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds"):
@@ -639,6 +647,9 @@ def render_daily(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: s
                                                          "graded on that side, 1 unit each at the saved price.",
                        "Best Picks 5/6+ & matchup, negative EV": "The 5/6 and 6/6 matchup picks hidden for negative EV: if these lose money, hiding "
                                                                  "them is right; if they win, the EV numbers are off.",
+                       "Verdict: BET picks (current rule)": "Every prop the verdict box would call ✅ BET (or ⭐ STRONG BET), graded on that "
+                                                            "side at the saved DraftKings price. This is the number that tells you whether "
+                                                            "the rule keeps working.",
                        "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds": "The betting rule from your Nov 19-28 props (62%, +10%): Pinnacle "
                                                                        "agreed with the side shown by 2.5 points or less, at minus odds. "
                                                                        "Watch this one: it is the strategy to keep or drop.",
