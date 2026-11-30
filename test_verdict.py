@@ -23,6 +23,22 @@ class TestVerdict(unittest.TestCase):
         self.assertIn("Don't flip", v.verdict("Over", -110, "Disagrees", -2.0)["why"])
         self.assertEqual(v.verdict("Under", -130, "Agrees", 1.0)["headline"], "✅ BET: Under at -130")
 
+    def test_nba_model_edge_tiers(self):
+        import verdict as _vd
+        _vd.SPORT = "NBA"
+        self.assertEqual(v.verdict("Over", -120, "Agrees", 1.5, None, "Points", model_edge=9.0)["level"], v.STRONG)
+        self.assertEqual(v.verdict("Over", -120, "Agrees", 1.5, None, "Points", model_edge=15.0)["level"], v.STRONG)   # 15 is inside
+        self.assertEqual(v.verdict("Over", -120, "Agrees", 1.5, 3.0, "Points", model_edge=3.0)["level"], v.BET)       # small lean
+        far = v.verdict("Over", -120, "Agrees", 1.5, 3.0, "Points", model_edge=22.0)
+        self.assertEqual(far["level"], v.PASS)
+        self.assertIn("missing news", far["why"])
+        self.assertEqual(v.verdict("Over", -120, "Disagrees", -1.5, None, "Points", model_edge=9.0)["level"], v.FADE)  # rule first
+        self.assertEqual(v.verdict("Over", -120, "Agrees", 3.0, None, "Points", model_edge=9.0)["level"], v.FADE)     # gap first
+        self.assertEqual(v.verdict("Under", -110, "Agrees", 1.0, None, "Rushing Yards", "NFL", model_edge=25.0)["level"], v.BET)  # NFL: no tiers
+        d = pd.DataFrame({"SIDE": ["Over"] * 3, "ODDS": [-110] * 3, "PIN": ["Agrees"] * 3, "GAP": [1.0] * 3, "E": [9.0, 2.0, 20.0]})
+        self.assertEqual(list(v.column(d["SIDE"], d["ODDS"], d["PIN"], d["GAP"], pd.Series([None] * 3), model_edge=d["E"], sport="NBA")),
+                         [v.STRONG, v.BET, v.PASS])
+
     def test_nfl_rule(self):
         self.assertEqual(v.verdict("Under", -115, "Agrees", 4.2, None, "Rushing Yards", "NFL")["level"], v.BET)     # no gap cap in NFL
         self.assertIn("news", v.verdict("Under", -115, "Agrees", 4.2, None, "Rushing Yards", "NFL")["why"])
