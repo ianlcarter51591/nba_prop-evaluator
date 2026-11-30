@@ -386,6 +386,8 @@ class TestBestPicksFilters(unittest.TestCase):
         self.assertIsNone(rv.day_counts(d.drop(columns=["BP_SHARP"]), "2026-11-17", "GAME_DATE", "Best Picks 5/6+ & matchup")["win_pct"])
 
     def test_pinnacle_agrees_split_by_gap(self):
+        import verdict as _vd
+        _vd.SPORT = "NBA"
         base = {"GAME_DATE": "2026-11-17", "STATUS": "Graded", "STAT": "POINTS", "TIER_SHOWN": "", "FAV": "", "SHOWN_SIDE": "Over",
                 "LINE": 20.5, "OVER_ODDS": -110, "UNDER_ODDS": -110, "DK_P_SIDE": 50.0}
         d = pd.DataFrame([
@@ -404,6 +406,9 @@ class TestBestPicksFilters(unittest.TestCase):
         self.assertEqual((rule["hits"], rule["misses"]), (0, 1))
         plus = rv.day_counts(d, "2026-11-17", "GAME_DATE", "Plus-money picks")
         self.assertEqual((plus["hits"], plus["misses"]), (1, 0))
+        bet = rv.day_counts(d, "2026-11-17", "GAME_DATE", "Verdict: BET picks (current rule)")
+        self.assertEqual((bet["hits"], bet["misses"]), (0, 1))                         # only the 2.5-pt agrees pick at minus odds (NBA rule)
+        self.assertIsNone(rv.day_counts(d.drop(columns=["PIN_FLAG"]), "2026-11-17", "GAME_DATE", "Verdict: BET picks (current rule)")["win_pct"])
 
 
 
