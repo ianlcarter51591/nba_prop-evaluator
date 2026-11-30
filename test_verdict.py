@@ -8,6 +8,8 @@ import verdict as v
 
 class TestVerdict(unittest.TestCase):
     def test_levels(self):
+        import verdict as _vd
+        _vd.SPORT = "NBA"
         self.assertEqual(v.verdict("Over", -120, "Agrees", 1.8, -3.0)["level"], v.BET)
         self.assertEqual(v.verdict("Over", -120, "Agrees", 2.5, -3.0)["level"], v.BET)                 # 2.5 is inside the rule
         self.assertEqual(v.verdict("Under", -135, "Agrees", -2.0, 1.2)["level"], v.STRONG)          # + blended EV
@@ -21,7 +23,27 @@ class TestVerdict(unittest.TestCase):
         self.assertIn("Don't flip", v.verdict("Over", -110, "Disagrees", -2.0)["why"])
         self.assertEqual(v.verdict("Under", -130, "Agrees", 1.0)["headline"], "✅ BET: Under at -130")
 
+    def test_nfl_rule(self):
+        self.assertEqual(v.verdict("Under", -115, "Agrees", 4.2, None, "Rushing Yards", "NFL")["level"], v.BET)     # no gap cap in NFL
+        self.assertIn("news", v.verdict("Under", -115, "Agrees", 4.2, None, "Rushing Yards", "NFL")["why"])
+        self.assertEqual(v.verdict("Under", -115, "Agrees", 4.2, None, "Rebounds", "NBA")["level"], v.FADE)        # NBA keeps it
+        rec = v.verdict("Over", -110, "Agrees", 1.0, 3.0, "Receiving Yards", "NFL")
+        self.assertEqual(rec["level"], v.FADE)                                                                     # rec-yard Overs fade
+        self.assertIn("20%", rec["why"])
+        self.assertEqual(v.verdict("Under", -110, "Agrees", 1.0, None, "RECEIVING YARDS", "NFL")["level"], v.BET)
+        self.assertEqual(v.verdict("Yes", 180, "Agrees", 1.0, None, "Anytime Touchdown Scorer", "NFL")["level"], v.FADE)
+        self.assertIsNone(v.gap_cap("NFL"))
+        self.assertEqual(v.gap_cap("NBA"), 2.5)
+        old = v.SPORT
+        v.SPORT = "NFL"
+        try:
+            self.assertEqual(v.verdict("Over", -110, "Agrees", 1.0, None, "Receiving Yards")["level"], v.FADE)       # app-wide setting
+        finally:
+            v.SPORT = old
+
     def test_column_and_render(self):
+        import verdict as _vd
+        _vd.SPORT = "NBA"
         d = pd.DataFrame({"SIDE": ["Over", "Under"], "ODDS": [-110, 140], "PIN": ["Agrees", "Agrees"], "PIN_GAP": [1.0, 1.0], "EV": [-1, 3]})
         self.assertEqual(list(v.column(d["SIDE"], d["ODDS"], d["PIN"], d["PIN_GAP"], d["EV"])), [v.BET, v.FADE])
         calls = []
