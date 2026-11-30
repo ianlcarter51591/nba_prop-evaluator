@@ -25,11 +25,11 @@ SNAP_PATH = os.environ.get("SNAPSHOT_PATH", "snapshots.csv")
 MIN_MISS_PCT = 0.25                 # minutes off by 25%+ of the projection counts as a minutes miss
 KEY_COLS: List[str] = ["PLAYER", "STAT", "LINE", "GAME_DATE"]
 TEXT_COLS: List[str] = ["SNAP_ID", "TS_ET", "GAME_DATE", "GAME", "PLAYER", "STAT", "OPPONENT", "SOURCE", "SHOWN_SIDE", "EV_SIDE",
-                        "TIER_SHOWN", "FAILED_OVER", "FAILED_UNDER", "STATUS", "SHOWN_RESULT", "EV_RESULT", "WHY", "OVER_LINK", "UNDER_LINK", "PIN_FLAG", "FAV", "CLOSE_TS", "PLACED_KIND", "PLACED_SIDE", "PLACED_TS", "BP_SIDE", "BP_BOTH", "BP_SHARP", "BP_PIN", "BP_GAPSIDE"]
+                        "TIER_SHOWN", "FAILED_OVER", "FAILED_UNDER", "STATUS", "SHOWN_RESULT", "EV_RESULT", "WHY", "OVER_LINK", "UNDER_LINK", "PIN_FLAG", "FAV", "CLOSE_TS", "PLACED_KIND", "PLACED_SIDE", "PLACED_TS", "BP_SIDE", "BP_BOTH", "BP_SHARP", "BP_PIN", "BP_GAPSIDE", "ROOKIE"]
 NUM_COLS: List[str] = ["SEASON", "WEEK", "LINE", "OVER_ODDS", "UNDER_ODDS", "MU", "PROJ_MEAN", "PROJ_MIN", "RAW_AVG", "OPP_MULT", "VEGAS_TOTAL", "MIN_EXTRA",
                        "P_OVER", "P_UNDER", "PM_OVER", "PM_UNDER", "SIX_OVER", "SIX_UNDER", "ACTUAL", "ACTUAL_MIN", "STAT_ERR", "MIN_ERR", "MIN_ERR_PCT", "PIN_LINE", "PIN_P_SIDE", "DK_P_SIDE", "PIN_EV",
                        "CLOSE_LINE", "CLOSE_OVER", "CLOSE_UNDER", "CLOSE_MIN", "PLACED_ODDS", "BP_RANK", "BP_EV",
-                       "SHADOW_MU", "SHADOW_P_OVER", "SHADOW_P_UNDER"]
+                       "SHADOW_MU", "SHADOW_P_OVER", "SHADOW_P_UNDER", "RECENT5", "SEASON_AVG"]
 COLS: List[str] = TEXT_COLS + NUM_COLS
 
 
@@ -66,6 +66,7 @@ def make_row(res: Mapping[str, Any], ctx: Mapping[str, Any], stat_label: str, li
         "DK_P_SIDE": (pin or {}).get("DK_P_SIDE"), "PIN_EV": (pin or {}).get("PIN_EV"),
         "SHADOW_MU": (res.get("shadow") or {}).get("mu"), "SHADOW_P_OVER": (res.get("shadow") or {}).get("p_over"),
         "SHADOW_P_UNDER": (res.get("shadow") or {}).get("p_under"),
+        "ROOKIE": "Y" if res.get("rookie") else "", "RECENT5": res.get("recent5"), "SEASON_AVG": res.get("season_avg"),
     }
 
 
