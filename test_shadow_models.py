@@ -129,5 +129,31 @@ class TestInApp(unittest.TestCase):
         self.assertIsNone(self.evaluate(app, logs, "Rebounds", 4.5)["shadow"])
 
 
+class TestRookieFlag(TestInApp):
+    def test_rookie_warning_and_snapshot(self):
+        app = load_app()
+        logs = self.logs(app)
+        cur = logs[logs["SEASON"] == "current"].copy()
+        cur.loc[cur.index[-5:], "POINTS"] += 10                                            # last 5 games well above his average
+        res = self.evaluate(app, cur, "Points", 17.5)
+        self.assertNotIn("error", res)
+        self.assertTrue(res["rookie"])
+        self.assertGreater(res["recent5"], res["season_avg"])
+        w = [x for x in res["warnings"] if x.startswith("🆕")]
+        self.assertEqual(len(w), 1)
+        self.assertIn("trending up", w[0])
+        import snapshots
+        row = snapshots.make_row(res, {}, "Points", 17.5, -110, -110, "test", "now", "2026-11-07")
+        self.assertEqual(row["ROOKIE"], "Y")
+        vet = self.evaluate(app, logs, "Points", 17.5)
+        self.assertFalse(vet["rookie"])
+        self.assertFalse(any(x.startswith("🆕") for x in vet["warnings"]))
+        import prop_review as rv
+        d = pd.DataFrame([{"GAME_DATE": "2026-11-17", "STATUS": "Graded", "STAT": "Points", "SHOWN_SIDE": "Under", "LINE": 20.5,
+                           "OVER_ODDS": -110, "UNDER_ODDS": -110, "ACTUAL": 15, "SHOWN_RESULT": "Hit", "ROOKIE": r, "TIER_SHOWN": "", "FAV": ""}
+                          for r in ("Y", "")])
+        self.assertEqual(rv.day_counts(d, "2026-11-17", "GAME_DATE", "Rookies (no last season)")["hits"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
