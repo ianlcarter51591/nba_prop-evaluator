@@ -43,8 +43,10 @@ class TestRefresh(unittest.TestCase):
         self.assertFalse(self.app.st.session_state["pin_summary"].empty)
 
     def test_live_and_errors(self):
-        self.run_refresh(pd.Timestamp("2026-11-30T04:00:00Z"))
-        self.assertIn("LIVE prices", self.app.st.session_state["refresh_msg"][1])
+        _, q0 = self.run_refresh(pd.Timestamp("2026-11-30T04:00:00Z"))
+        self.assertFalse(q0.called)
+        self.assertIn("LIVE price", self.app.st.session_state["refresh_msg"][1])
+        self.assertIn("Not re-evaluated", self.app.st.session_state["refresh_msg"][1])
         _, q = self.run_refresh(pd.Timestamp("2026-11-29T20:00:00Z"), pd.DataFrame(), "Odds API Error (401): bad key")
         self.assertFalse(q.called)
         self.assertEqual(self.app.st.session_state["refresh_msg"][0], "error")
@@ -52,3 +54,26 @@ class TestRefresh(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLiveSnapshotGuard(unittest.TestCase):
+    def test_live_board_game_not_snapshotted(self):
+        app = load_app()
+        ss = app.st.session_state
+        ss.clear()
+        ss.update(board_teams=["Memphis Grizzlies", "Sacramento Kings"], n0_rate=6, n0_min=2,
+                  board_commence=(pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=1)).isoformat())
+        ctx = {"opponent": "Memphis Grizzlies", "in_game": True, "game_date": date(2026, 11, 29), "spread": None}
+        with patch.object(app, "evaluate_nba_prop", return_value={"player_name": "X"}), \
+             patch.object(app, "_adj_cfg", return_value={}), patch.object(app, "record_snapshot") as rec:
+            res = app.evaluate_in_context("X", "Points", 20.5, -110, -110, ctx)
+        self.assertTrue(res["context"]["started"])
+        self.assertTrue(rec.call_args[0][1]["started"])                           # record_snapshot is told, and returns early
+        ss["board_commence"] = (pd.Timestamp.now(tz="UTC") + pd.Timedelta(hours=2)).isoformat()
+        with patch.object(app, "evaluate_nba_prop", return_value={"player_name": "X"}), patch.object(app, "_adj_cfg", return_value={}), \
+             patch.object(app, "record_snapshot"):
+            self.assertFalse(app.evaluate_in_context("X", "Points", 20.5, -110, -110, ctx)["context"]["started"])
+        before = dict(ss)
+        app.record_snapshot({"player_name": "X"}, {"started": True}, "Points", 20.5, -110, -110, "evaluate")
+        self.assertNotIn("snapshots", set(ss) - set(before))
+        self.assertTrue(ss.get("snap_live_skipped"))
