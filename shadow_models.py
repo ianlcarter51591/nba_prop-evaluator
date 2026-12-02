@@ -138,9 +138,10 @@ def render(st: Any, snaps: pd.DataFrame) -> None:
         shown = True
         st.markdown(f"**{label}**")
         st.dataframe(table.round(3), use_container_width=True, hide_index=True)
-        if key == "3-POINT":
-            st.caption("Threes switched to the shot-based model on Nov 29, 2026 (it won this test). These are the props from before the switch; "
-                       "newer threes props are graded on the new model in the main calibration report.")
+        if key in ("3-POINT", "POINTS"):
+            when = "Nov 29" if key == "3-POINT" else "Dec 2"
+            st.caption(f"{label} switched to the shot-based model on {when}, 2026 (it won this test). These are the props from before the "
+                       "switch; newer ones are graded on the new model in the main calibration report.")
             continue
         n = int(table["PROPS"].max())
         t = table.set_index("MODEL")
