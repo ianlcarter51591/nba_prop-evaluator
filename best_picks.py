@@ -23,6 +23,8 @@ otherwise the side with the higher model EV.
     converted to DraftKings' line), SMALLEST gap first (PIN_GAP, points). In 3,119 graded props (Nov 19-28) agrees picks with a
     gap of 2.5 points or less at minus odds won 62% (+10% ROI, both halves of the period); bigger gaps (where Pinnacle's EV at
     DraftKings' price turns positive) lost money, so gaps over BIG_GAP_PP are hidden by default and PIN_EV is not used to filter.
+Games already under way are skipped (live lines). Each row's side is the side the app shows (the six-point best side), the
+same side snapshots grade and the verdict evidence was built on.
 "Hide plus-money picks" (all views, on by default): +100 or longer lost 22% in the same props, on nearly every stat.
 "Pinnacle line differs": every prop where Pinnacle's line is GAP_MIN_LINE+ away from DraftKings':
     LINE_GAP = Pinnacle line - DraftKings line;  > 0 favors the Over at DraftKings, < 0 the Under (Pinnacle expects more / less).
@@ -67,7 +69,7 @@ def make_row(res: Mapping[str, Any], stat: str, line: float, game: str, pos: Opt
         return None
     six_all = res.get("six_point") or {}
     best = six_all.get("best")
-    if best in sides and float((six_all.get(best) or {}).get("score") or 0) >= SHARP_SIX:
+    if best in sides:                           # the side the app shows (same as the snapshot's SHOWN_SIDE and the verdict box)
         side = best
     else:
         side = max(("Over", "Under"), key=lambda s: float(sides[s].get("ev_pct", -1e9)))
@@ -263,9 +265,21 @@ def scan(games: pd.DataFrame, stats: Sequence[str], fetch_board: Callable[[Mappi
     return {"rows": rows, "errors": errors, "evaluated": evaluated, "reused": reused}
 
 
+def started(games: pd.DataFrame, now: Optional[pd.Timestamp] = None) -> pd.Series:
+    """True for games already under way (their DraftKings lines are live, which the model and the verdict aren't built for)."""
+    col = "commence" if "commence" in games else "commence_time" if "commence_time" in games else None
+    if col is None or games.empty:
+        return pd.Series(False, index=games.index, dtype=bool)
+    t = pd.to_datetime(games[col], utc=True, errors="coerce")
+    return (t <= (now or pd.Timestamp.now(tz="UTC"))).fillna(False).astype(bool)
+
+
 def default_games(games: pd.DataFrame) -> List[str]:
-    """Labels of the games on the earliest day in the list (tonight's NBA slate / the next NFL game day)."""
+    """Labels of the not-yet-started games on the earliest day in the list (tonight's NBA slate / the next NFL game day)."""
     if games is None or games.empty:
+        return []
+    games = games[~started(games)]
+    if games.empty:
         return []
     days = games["day"].astype(str)
     known = days[days != ""]
@@ -377,6 +391,11 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
     details = bool(c8.checkbox("Show scoring details (model %, market %, MODEL / MATCHUP / SCORE)", value=False, key="bp_details"))
     minutes = TIMER_CHOICES.get(timer_label, 0)
     sel = games[games["label"].isin(pick_games or [])]
+    live = started(sel)
+    if live.any():
+        st.caption(f"⏭️ {int(live.sum())} selected game(s) already started: skipped, since their lines are live and the verdicts are "
+                   "built for pregame bets.")
+        sel = sel[~live]
     cost = credit_estimate(len(sel), len(pick_stats or []))
     st.caption(f"A full refresh pulls up to {cost} boards = up to **{cost} Odds API credits** (boards pulled in the last 10 minutes are reused for free). "
                "Auto-refresh runs only while this app is open in your browser." + (f" {credits_note()}" if credits_note else ""))
@@ -462,7 +481,7 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
             else:
                 _clickable_table(st, shown, ranked.head(top), open_pick)
             st.caption("VERDICT: ✅ BET / ⭐ STRONG BET = Pinnacle agrees by 2.5 pts or less at minus odds (the rule that won 62% in your graded NBA "
-                       "props; ⭐ = the model also leans that way by 5-15 pts, the best group in NBA); 🚫 FADE = this kind of pick has lost money, don't bet it (and don't flip sides); ⏸️ PASS = no Pinnacle price to judge. "
+                       "props; ⭐ = the model also leans that way by 5-15 pts, the best group in NBA); 🟡 LEAN = NFL agrees picks, not proven yet; 🚫 FADE = this kind of pick has lost money, don't bet it (and don't flip sides); ⏸️ PASS = no Pinnacle price to judge. "
                        "BLEND_% = your model's chance blended with the market; EV_% = what a bet at DraftKings' price is worth at that chance. "
                        "OPP_VS_POS: opponent and its rank vs this position for this stat (#1 = allows the most). PIN = Pinnacle cross-check for that side."
                        + {VIEW_SHARP: " Showing every 5/6 and 6/6 prop with a top-third matchup" + (" and positive EV." if hide_neg else "."),
