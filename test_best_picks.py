@@ -28,7 +28,17 @@ class TestMath(unittest.TestCase):
         self.assertEqual(bp.make_row(res(-9.0, 4.0), "Points", 22.5, "", None, None, None, None)["SIDE"], "Over")    # 5/6 side wins over EV
         weak = res(-9.0, 4.0)
         weak["six_point"]["Over"]["score"] = 4
-        self.assertEqual(bp.make_row(weak, "Points", 22.5, "", None, None, None, None)["SIDE"], "Under")             # no 5/6: higher EV side
+        self.assertEqual(bp.make_row(weak, "Points", 22.5, "", None, None, None, None)["SIDE"], "Over")              # always the shown side
+        del weak["six_point"]["best"]
+        self.assertEqual(bp.make_row(weak, "Points", 22.5, "", None, None, None, None)["SIDE"], "Under")             # no six-point: higher EV
+
+    def test_started_games_skipped(self):
+        now = pd.Timestamp("2026-12-02T20:00:00Z")
+        g = pd.DataFrame({"id": ["a", "b"], "label": ["A", "B"], "day": ["2026-12-02"] * 2,
+                          "commence": ["2026-12-02T19:00:00Z", "2026-12-03T00:00:00Z"]})
+        self.assertEqual(list(bp.started(g, now)), [True, False])
+        self.assertEqual(list(bp.started(g.rename(columns={"commence": "commence_time"}), now)), [True, False])     # NFL column name
+        self.assertFalse(bp.started(g.drop(columns="commence")).any())
         self.assertIsNone(bp.make_row({"player_name": "x"}, "Points", 1, "", None, None, None, None))
 
     def test_matchup_score_direction(self):
