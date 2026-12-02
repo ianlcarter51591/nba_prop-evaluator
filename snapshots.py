@@ -189,6 +189,14 @@ def grade(df: pd.DataFrame, fetch_logs: Callable[[str], Tuple[pd.DataFrame, Opti
         d.loc[idx, "ACTUAL_MIN"] = amin[found]
         d.loc[idx, "STATUS"] = "Graded"
         d = _derive(d)
+    # Didn't play (DraftKings voids these): no game on that date, but his log already shows a later game -> Void, so the row
+    # stops being re-checked forever and never counts as a win or a loss.
+    if not by_date.empty:
+        last = by_date.groupby("PLAYER")["DATE"].max()
+        dated_k = k["WEEK"].isna() & (k["GAME_DATE"] != "")
+        later = k["PLAYER"].map(last).fillna("") > k["NEXT"].fillna("~")
+        void = due.index[(~found) & dated_k.to_numpy() & later.to_numpy()]
+        d.loc[void, "STATUS"] = "Void"
     return d, int(len(idx)), notes
 
 
