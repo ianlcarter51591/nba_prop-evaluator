@@ -3140,9 +3140,12 @@ def refresh_prop() -> None:
             ss["refresh_msg"] = ("warning", f"DraftKings no longer lists {player} {stat}: the prop may be pulled or locked.")
             return
         moved = live_refresh.movement(ctx, row)
+        if ev["started"]:                         # live price: show it, but don't re-evaluate (or overwrite the pregame snapshot)
+            ss["refresh_msg"] = ("warning", f"⚠️ The game has started, so this is a LIVE price: {moved}. Not re-evaluated: the model and "
+                                            "the verdict are built for pregame bets, and your pregame snapshot is kept for grading.")
+            return
         _queue_open(player, stat, row["Line"], row["Over"], row["Under"], ctx.get("opponent"), day or "")
-        ss["refresh_msg"] = (("warning", "⚠️ The game has started: these are LIVE prices, and the verdict is built for pregame bets. "
-                              f"🔄 {moved}.") if ev["started"] else ("success", f"🔄 Fresh DraftKings price: {moved}. Re-evaluated below."))
+        ss["refresh_msg"] = ("success", f"🔄 Fresh DraftKings price: {moved}. Re-evaluated below.")
     except Exception as e:
         ss["refresh_msg"] = ("error", f"Couldn't refresh: {str(e)[:160]}")
 
@@ -3158,6 +3161,10 @@ def render_refresh() -> None:
 
 def render_verdict(res: Dict[str, Any], stat: str, line: float, over: float, under: float) -> None:
     """The plain BET / STRONG BET / FADE / PASS box at the top of an evaluation (rule and evidence in verdict.py)."""
+    if (res.get("context") or {}).get("started"):
+        st.warning("⏸️ **Game in progress: no verdict.** This line is live, and the model and verdicts are built for pregame bets. "
+                   "This evaluation wasn't saved as a snapshot, so your pregame prediction stays the one that gets graded.")
+        return
     side = (res.get("six_point") or {}).get("best") or res.get("best_side") or "Over"
     a = pin_assessment(res, stat, line, over, under) or {}
     try:
@@ -3190,6 +3197,9 @@ def record_snapshot(res: Dict[str, Any], ctx: Dict[str, Any], stat_label: str, l
     Never raises: a snapshot problem must not break an evaluation. If snapshots.py isn't uploaded yet it is simply skipped.
     """
     ss = st.session_state
+    if ctx.get("started"):                   # a live evaluation must not replace (or pose as) the pregame prediction
+        ss["snap_live_skipped"] = True
+        return
     try:
         import snapshots as sn
     except ImportError:
@@ -3213,7 +3223,9 @@ def evaluate_in_context(name: str, stat_label: str, line: float, over: float, un
     Every successful evaluation is also saved as a prediction snapshot (see record_snapshot)."""
     ss = st.session_state
     in_game = bool(ctx.get("in_game")) and len(ss.get("board_teams", [])) == 2
-    ctx = {**ctx, "game": " @ ".join(ss["board_teams"]) if in_game else ""}
+    tip = pd.to_datetime(ss.get("board_commence") or None, utc=True, errors="coerce") if in_game else pd.NaT
+    ctx = {**ctx, "game": " @ ".join(ss["board_teams"]) if in_game else "",
+           "started": bool(pd.notna(tip) and tip <= pd.Timestamp.now(tz="UTC"))}
     res = evaluate_nba_prop(name, stat_label, float(line), float(over), float(under), ctx["opponent"], ctx["game_date"],
                             ss.get("b2b_effects"), (float(ss["n0_rate"]), float(ss["n0_min"])), _adj_cfg(), ctx["spread"],
                             vegas=ss.get("board_vegas") if in_game else None)
@@ -3272,6 +3284,7 @@ def _bp_fetch_board(game: Any, stat: str) -> pd.DataFrame:
     if ev_id not in extras:                                   # spread (ESPN first, free) and Vegas total: once per game
         extras[ev_id] = (fetch_game_spread(ev_id, api_key, away, home, day)[0], fetch_game_lines(away, home, day))
     ss["board_teams"], ss["board_date"] = [away, home], _iso_to_date(day)
+    ss["board_commence"] = str(game.get("commence", ""))
     ss["board_spread"], ss["board_vegas"] = extras[ev_id]
     ss["pin_summary"], ss["pin_stat"] = (summarize_board(pin_df) if not pin_df.empty else pd.DataFrame()), stat
     summary = summarize_board(dk)
@@ -3539,6 +3552,7 @@ def main() -> None:
                             ss["board_token"], ss["board_scan"] = uuid.uuid4().hex, None
                             ss["board_stat"] = selected_stat_label
                             ss["board_teams"] = [str(events_df.loc[game_idx, "away"]), str(events_df.loc[game_idx, "home"])]
+                            ss["board_commence"] = str(events_df.loc[game_idx].get("commence", ""))
                             ss["board_spread"], spread_err = fetch_game_spread(
                                 ev_id, api_key, str(events_df.loc[game_idx, "away"]), str(events_df.loc[game_idx, "home"]),
                                 str(events_df.loc[game_idx].get("game_date", "")))
