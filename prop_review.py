@@ -475,7 +475,7 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
         edge = pd.Series(np.where(over, col("P_OVER") - col("PM_OVER"), col("P_UNDER") - col("PM_UNDER")), index=d.index)
         lv = verdict.column(d["SHOWN_SIDE"].astype(str), _shown_odds(d), d["PIN_FLAG"], gap, pd.Series(np.nan, index=d.index), d["STAT"],
                             model_edge=edge)
-        return d[lv.isin([verdict.STRONG] if how.endswith("only") else [verdict.BET, verdict.STRONG])]
+        return d[lv.isin([verdict.STRONG] if how.endswith("only") else [verdict.BET, verdict.STRONG, verdict.LEAN])]
     if how == "Rookies (no last season)":
         return d[d["ROOKIE"].fillna("").astype(str).eq("Y")] if "ROOKIE" in d.columns else d.iloc[0:0]
     if how == "Plus-money picks":
@@ -655,7 +655,7 @@ def render_daily(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: s
                                                                  "them is right; if they win, the EV numbers are off.",
                        "Verdict: STRONG BET only": "Only the ⭐ STRONG BET picks (NBA: Pinnacle agrees and the model leans the same way "
                                                    "by 5-15 points). If these keep beating plain BETs, size them up a little.",
-                       "Verdict: BET picks (current rule)": "Every prop the verdict box would call ✅ BET (or ⭐ STRONG BET), graded on that "
+                       "Verdict: BET picks (current rule)": "Every prop the verdict box would call ✅ BET / ⭐ STRONG BET (NFL: 🟡 LEAN), graded on that "
                                                             "side at the saved DraftKings price. This is the number that tells you whether "
                                                             "the rule keeps working.",
                        "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds": "The betting rule from your Nov 19-28 props (62%, +10%): Pinnacle "
