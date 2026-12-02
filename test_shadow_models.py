@@ -61,7 +61,7 @@ class TestCompare(unittest.TestCase):
         for nm in ("markdown", "caption", "dataframe", "success", "info"):
             setattr(st, nm, (lambda n_: (lambda *a, **k: calls.append(n_)))(nm))
         sm.render(st, d)
-        self.assertIn("success", calls)                                              # points: 200 props, shadow better
+        self.assertNotIn("success", calls)                                           # both stats switched: tables + notes only
         self.assertIn("caption", calls)                                              # threes: only 30 so far
         self.assertIsNone(sm.compare(d.drop(columns=["SHADOW_P_OVER"]), "POINTS"))
 
@@ -97,20 +97,25 @@ class TestInApp(unittest.TestCase):
              patch.object(app, "opp_position_detail", return_value=None):
             return app.evaluate_nba_prop("Test Player", stat, line, -110, -110, "Boston Celtics", date(2026, 11, 7))
 
-    def test_points_shadow(self):
+    def test_points_now_live_shot_model(self):
         app = load_app()
         logs = self.logs(app)
         res = self.evaluate(app, logs, "Points", 17.5)
         self.assertNotIn("error", res)
-        sh = res["shadow"]
-        self.assertAlmostEqual(sh["mu"], logs["POINTS"].mean(), delta=2.0)
-        self.assertAlmostEqual(sh["three_share"], 40.0, delta=6.0)
-        old = self.evaluate(app, logs.drop(columns=["FGM", "FTM"]), "Points", 17.5)       # old cached logs: no shadow, same pick
-        self.assertIsNone(old["shadow"])
-        self.assertEqual((old["best_side"], old["p_model"]), (res["best_side"], res["p_model"]))
-        import snapshots
-        row = snapshots.make_row(res, {}, "Points", 17.5, -110, -110, "test", "now", "2026-11-07")
-        self.assertAlmostEqual(row["SHADOW_P_OVER"], sh["p_over"])
+        self.assertIsNone(res["shadow"])                                            # points are now the live shot-based model
+        pm = res["points_model"]
+        self.assertAlmostEqual(pm["three_share"], 40.0, delta=6.0)
+        self.assertAlmostEqual(res["mu"], logs["POINTS"].mean(), delta=2.0)
+        self.assertTrue(any(w.startswith("🎯 Points model") for w in res["warnings"]))
+        old_logs = self.evaluate(app, logs.drop(columns=["FGM", "FTM"]), "Points", 17.5)   # old cached logs: falls back to per-minute
+        self.assertIsNone(old_logs["points_model"])
+        app.POINTS_SHOT_MODEL = False
+        try:
+            old = self.evaluate(app, logs, "Points", 17.5)
+            self.assertIsNone(old["points_model"])
+            self.assertIsNotNone(old["shadow"])                                     # switched off: back to a shadow test
+        finally:
+            app.POINTS_SHOT_MODEL = True
 
     def test_threes_shadow_and_other_stats_none(self):
         app = load_app()
