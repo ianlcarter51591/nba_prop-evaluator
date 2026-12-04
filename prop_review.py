@@ -383,7 +383,7 @@ def render_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAME_DAT
 # ====================================================================================================
 
 BREAK_EVEN = 100.0 * 110.0 / 210.0
-FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Rookies (no last season)", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
+FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
 
 
 def _regrade(p: pd.DataFrame, side: pd.Series, price: Any) -> pd.DataFrame:
@@ -457,7 +457,21 @@ def _shown_odds(d: pd.DataFrame) -> pd.Series:
                      index=d.index)
 
 
+PLUS_VALUE = "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)"
+PLUS_VALUE_EV = 1.0           # % value at DraftKings' price if Pinnacle's no-vig chance is right
+
+
+TRACKER = {"⭐ Tracker: every STRONG, bet when first shown": "all", "⭐ Tracker: stayed STRONG all day": "Stayed",
+           "⭐ Tracker: dropped out of STRONG": "Dropped out", "⭐ Tracker: STRONG on one scan only": "One scan"}
+
+
 def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
+    if how in TRACKER:
+        try:
+            import strong_track
+        except ImportError:
+            return d.iloc[0:0]
+        return strong_track.as_tracked(d, TRACKER[how])
     if how == "Best Picks 5/6+ & matchup":
         return as_best_picks(d, False, sharp_only=True)
     if how == "Best Picks 5/6+ & matchup, +EV":
@@ -480,6 +494,9 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
         return d[d["ROOKIE"].fillna("").astype(str).eq("Y")] if "ROOKIE" in d.columns else d.iloc[0:0]
     if how == "Plus-money picks":
         return d[_shown_odds(d) >= 100]
+    if how == PLUS_VALUE:
+        ev = pd.to_numeric(d["PIN_EV"], errors="coerce") if "PIN_EV" in d.columns else pd.Series(np.nan, index=d.index)
+        return d[(_shown_odds(d) >= 100) & (ev >= PLUS_VALUE_EV)]
     if how in ("Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds"):
         if not {"PIN_FLAG", "PIN_P_SIDE", "DK_P_SIDE"} <= set(d.columns):
             return d.iloc[0:0]
@@ -655,6 +672,16 @@ def render_daily(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: s
                                                                  "them is right; if they win, the EV numbers are off.",
                        "Verdict: STRONG BET only": "Only the ⭐ STRONG BET picks (NBA: Pinnacle agrees and the model leans the same way "
                                                    "by 5-15 points). If these keep beating plain BETs, size them up a little.",
+                       "⭐ Tracker: every STRONG, bet when first shown": "Every prop that showed ⭐ STRONG on a Best Picks scan (NFL: 🟡 LEAN / ✅ BET), "
+                                                                         "graded once at the side, line and price it had when it FIRST "
+                                                                         "showed up. This is what betting STRONG picks right away earns.",
+                       "⭐ Tracker: stayed STRONG all day": "STRONG on every scan from the first time it appeared to your last scan before the game "
+                                                           "(2+ scans), graded at the first-shown price.",
+                       "⭐ Tracker: dropped out of STRONG": "Showed STRONG earlier, then wasn't on your last scan (line or price moved, Pinnacle "
+                                                           "changed, or news). Graded at the first-shown price: if these lose, waiting to confirm is "
+                                                           "worth it; if they win as often as 'stayed', bet STRONG picks as soon as they appear.",
+                       "⭐ Tracker: STRONG on one scan only": "STRONG on your last scan, but only seen once (you scanned once, or it just appeared). "
+                                                             "Graded at the first-shown price.",
                        "Verdict: BET picks (current rule)": "Every prop the verdict box would call ✅ BET / ⭐ STRONG BET (NFL: 🟡 LEAN), graded on that "
                                                             "side at the saved DraftKings price. This is the number that tells you whether "
                                                             "the rule keeps working.",
@@ -668,6 +695,9 @@ def render_daily(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: s
                        "Rookies (no last season)": "Props on players with no last-season NBA games (saved from Nov 29 on). In "
                                                    "Nov 19-28 rookie Unders won (+6%, 131 picks) and rookie Overs lost (-22%, 49): "
                                                    "watch whether that holds before changing the verdict.",
+                       PLUS_VALUE: "Tracking only, not a bet yet. Sides at +100 or longer where DraftKings' price is worth 1%+ if Pinnacle's "
+                                   "no-vig chance is right (PIN_EV). Plus money overall lost about 15% in NBA; this small slice was positive "
+                                   "(13 NBA and 16 NFL picks through Dec 3). Judge it after 100+ graded picks: positive ROI then = make it a verdict.",
                        "Plus-money picks": "Sides shown at +100 or longer, which Best Picks now hides by default. If these keep losing, "
                                            "hiding them is right.",
                        "Best Picks: Pinnacle agrees": "Props where Pinnacle rated the ranked side more likely than DraftKings in the last Best Picks "
@@ -686,6 +716,17 @@ def render_daily(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: s
         t = by_stat(snaps, day, date_col, how)
         if len(t) > 1:
             st.dataframe(t, use_container_width=True, hide_index=True)
+    if how in TRACKER:
+        try:
+            import strong_track
+            tab = strong_track.summary(snaps)
+            if len(tab):
+                st.markdown("**STRONG tracker, all graded days** (1 unit each at the price when it first showed STRONG)")
+                st.dataframe(tab, use_container_width=True, hide_index=True)
+                st.caption("Starts counting from the first scan after this update. Give it 2-3 weeks (100+ tracked picks) before changing "
+                           "when you bet: a few days of 'Stayed' vs 'Dropped out' is mostly noise.")
+        except ImportError:
+            st.info("Upload strong_track.py to your GitHub repo and reboot to use the STRONG tracker.")
     trend = recent(snaps, date_col, today, how)
     if len(trend) > 1:
         st.markdown("**Recent game days**")
