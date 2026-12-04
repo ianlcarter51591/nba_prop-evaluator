@@ -50,7 +50,9 @@ DEFAULT_WEIGHT = 0.85
 DEFAULT_PER_GAME = 2
 SHARP_SIX = 5
 VIEW_ALL, VIEW_SHARP, VIEW_PIN, VIEW_GAP = "All ranked picks", "5/6 & 6/6 with a matchup edge", "Pinnacle agrees", "Pinnacle line differs"
-VIEWS = [VIEW_ALL, VIEW_SHARP, VIEW_PIN, VIEW_GAP]
+VIEW_PLUS = "Plus money: DK beats Pinnacle (tracking)"
+VIEWS = [VIEW_ALL, VIEW_SHARP, VIEW_PIN, VIEW_GAP, VIEW_PLUS]
+PLUS_VALUE_EV = 1.0       # PIN_EV % a plus-money side needs to be listed (DraftKings pays 1%+ more than Pinnacle's fair price)
 GAP_MIN_LINE = 0.5            # Pinnacle's line at least this far from DraftKings' counts as a line gap
 MIN_EDGE_DEFAULT = 2.5         # points over DraftKings' no-vig chance: about what -110 needs to beat the juice (the blend shrinks edges)
 BIG_GAP_PP = 2.5              # Pinnacle-agrees picks with gaps over this lost money (Nov 19-28: <= 2.5 won 62%, +10%): hidden by default
@@ -166,6 +168,18 @@ def plus_money(view_rows: pd.DataFrame) -> pd.Series:
 
 
 
+def plus_value(rows: Sequence[Mapping[str, Any]], w_model: float = DEFAULT_WEIGHT, w_blend: Optional[float] = None) -> pd.DataFrame:
+    """Ranked sides at +100 or longer whose DraftKings price beats Pinnacle's no-vig price by PLUS_VALUE_EV%+, best value first.
+    Tracking view: PIN_EV = 100 * (Pinnacle no-vig chance * DraftKings decimal odds - 1)."""
+    r = rank_picks(rows, w_model, -1e9, w_blend)
+    if r.empty or "PIN_EV" not in r.columns:
+        return r.iloc[0:0] if not r.empty else r
+    ev = pd.to_numeric(r["PIN_EV"], errors="coerce")
+    keep = plus_money(r) & (ev >= PLUS_VALUE_EV)
+    r = r[keep].assign(_E=ev[keep])
+    return r.sort_values(["_E", "SCORE"], ascending=[False, False]).drop(columns="_E").reset_index(drop=True)
+
+
 def line_differs(rows: Sequence[Mapping[str, Any]], w_model: float = DEFAULT_WEIGHT, w_blend: Optional[float] = None) -> pd.DataFrame:
     """Every prop whose Pinnacle line is GAP_MIN_LINE+ away from DraftKings', biggest gap first (ties: the gap favors the ranked side)."""
     r = rank_picks(rows, w_model, -1e9, w_blend)
@@ -184,8 +198,10 @@ def cap_per_game(ranked: pd.DataFrame, per_game: int) -> pd.DataFrame:
 
 def display(ranked: pd.DataFrame, top: int = 25, details: bool = False, extra: Sequence[str] = ()) -> pd.DataFrame:
     """The table shown on screen, top `top` rows: SHOW_COLS (what you decide with), any `extra` view columns
-    (PIN_EDGE, PIN_VS_DK, FAVORS), plus DETAIL_COLS (the scoring parts) when `details`."""
-    cols = SHOW_COLS + list(extra) + (DETAIL_COLS if details else [])
+    (PIN_EDGE, PIN_VS_DK, FAVORS), plus DETAIL_COLS (the scoring parts) when `details`. A TRACK column (STRONG tracker) goes right
+    after VERDICT when any row has one."""
+    track = "TRACK" in ranked.columns and ranked["TRACK"].fillna("").astype(str).str.len().gt(0).any()
+    cols = SHOW_COLS[:2] + (["TRACK"] if track else []) + SHOW_COLS[2:] + list(extra) + (DETAIL_COLS if details else [])
     d = ranked.head(int(top))
     if d.empty:
         return pd.DataFrame(columns=cols)
@@ -196,6 +212,7 @@ def display(ranked: pd.DataFrame, top: int = 25, details: bool = False, extra: S
     return pd.DataFrame({
         "PICK": d["PLAYER"].astype(str) + " " + d["SIDE"].astype(str) + " " + d["LINE"].map(lambda x: f"{x:g}") + " " + d["STAT"].astype(str),
         "VERDICT": d["VERDICT"] if "VERDICT" in d else "",
+        "TRACK": d["TRACK"].fillna("").astype(str) if "TRACK" in d else "",
         "POS": d["POS"], "GAME": d["GAME"], "ODDS": d["ODDS"].map(lambda x: "" if pd.isna(x) else f"{int(x):+d}"),
         "MODEL_%": d["P_MODEL"].round(1), "MARKET_%": d["P_MARKET"].round(1),
         "BLEND_%": pd.to_numeric(d["BLEND_%"], errors="coerce").round(1) if "BLEND_%" in d else d["P_MODEL"].round(1), "EDGE_PP": d["EDGE_PP"].round(1), "EV_%": d["EV_%"].round(1),
@@ -335,11 +352,14 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
            star: Optional[Callable[[pd.DataFrame], int]] = None, credits_note: Optional[Callable[[], str]] = None,
            blend_info: Optional[Callable[[], Mapping[str, Any]]] = None,
            open_pick: Optional[Callable[[Mapping[str, Any]], str]] = None,
-           tag: Optional[Callable[[pd.DataFrame], None]] = None) -> None:
+           tag: Optional[Callable[[pd.DataFrame], None]] = None,
+           track: Optional[Callable[[pd.DataFrame], None]] = None,
+           track_labels: Optional[Callable[[pd.DataFrame], pd.Series]] = None) -> None:
     """The Best Picks tab. `keep_keys` are session-state keys the callbacks overwrite; they are restored after a scan.
     `star(rows)` favorites the given ranked rows and returns how many it starred.
     `open_pick(row)` loads a clicked row into the Evaluate form and returns a message for the user.
-    `tag(rows)` saves the list right after each scan (rank, side, ✓) on the props' snapshots, so Daily results can grade it."""
+    `tag(rows)` saves the list right after each scan (rank, side, ✓) on the props' snapshots, so Daily results can grade it.
+    `track(rows)` records every scanned prop's verdict (the STRONG tracker); `track_labels(rows)` returns each row's TRACK text."""
     ss = st.session_state
     st.markdown("One ranked list across the slate, ranked mainly by **EV** at DraftKings' price (your model blended with the market), with the "
                 "opponent's rank against the player's position as the tiebreaker. ✓ in BOTH = still +EV *and* a top-third matchup.")
@@ -369,7 +389,8 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
     view_name = st.radio("Show", VIEWS, horizontal=True, key="bp_view",
                          help="All ranked picks: the EV-ranked list with your limits. 5/6 & 6/6 with a matchup edge: every prop passing 5-6 checks with a "
                               "top-third defense matchup for that side. Pinnacle agrees: every prop Pinnacle rates more likely than DraftKings does. "
-                              "Pinnacle line differs: every prop where Pinnacle's line is half a point or more away from DraftKings'. The edge, top-N and "
+                              "Pinnacle line differs: every prop where Pinnacle's line is half a point or more away from DraftKings'. Plus money: DK beats "
+                              "Pinnacle = +100 or longer sides priced 1%+ better than Pinnacle's fair price (tracking only, not a bet yet). The edge, top-N and "
                               "per-game limits only apply to All ranked picks.")
     filtered_view = view_name != VIEW_ALL
     hide_neg = view_name == VIEW_SHARP and bool(st.checkbox(
@@ -427,20 +448,26 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
         wb = None if info is None else float(info["w"])
         ranked = cap_per_game(rank_picks(rows, w, min_edge, wb), per_game)
         sharp, agrees, gaps = sharp_picks(rows, w, wb), pinnacle_agrees(rows, w, wb), line_differs(rows, w, wb)
+        plusv = plus_value(rows, w, wb)
+        if just_scanned and track is not None:
+            try:                                  # every scanned prop, not just the shown ones, so a pick that drops out is seen
+                track(rank_picks(rows, w, -1e9, wb))
+            except Exception as e:
+                st.caption(f"Couldn't update the STRONG tracker ({str(e)[:80]}).")
         if just_scanned and tag is not None:
-            listed = pd.concat([ranked.head(top), sharp, agrees, gaps], ignore_index=True).drop_duplicates(["PLAYER", "STAT", "LINE", "GAME"], keep="first")
+            listed = pd.concat([ranked.head(top), sharp, agrees, gaps, plusv], ignore_index=True).drop_duplicates(["PLAYER", "STAT", "LINE", "GAME"], keep="first")
             try:
                 tag(listed)
             except Exception as e:
                 st.caption(f"Couldn't save this list for grading ({str(e)[:80]}).")
         n_hidden = 0
-        view_rows = {VIEW_SHARP: sharp, VIEW_PIN: agrees, VIEW_GAP: gaps}.get(view_name)
+        view_rows = {VIEW_SHARP: sharp, VIEW_PIN: agrees, VIEW_GAP: gaps, VIEW_PLUS: plusv}.get(view_name)
         n_big = n_plus = 0
         if hide_plus and view_rows is None:
             plus = plus_money(ranked)
             n_plus = int(plus.sum())
             ranked = ranked[~plus].reset_index(drop=True)
-        if view_rows is not None and hide_plus:
+        if view_rows is not None and hide_plus and view_name != VIEW_PLUS:
             plus = plus_money(view_rows)
             n_plus = int(plus.sum())
             view_rows = view_rows[~plus].reset_index(drop=True)
@@ -454,7 +481,13 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
                 ranked = ranked[~big].reset_index(drop=True)
             top = max(len(ranked), 1)
         what = {VIEW_SHARP: "are 5/6 or 6/6 with a top-third matchup", VIEW_PIN: "have Pinnacle agreeing with their side",
-                VIEW_GAP: "have a Pinnacle line half a point or more from DraftKings'"}.get(view_name, "")
+                VIEW_GAP: "have a Pinnacle line half a point or more from DraftKings'",
+                VIEW_PLUS: f"are plus money with DraftKings paying {PLUS_VALUE_EV:g}%+ more than Pinnacle's fair price"}.get(view_name, "")
+        if view_name == VIEW_PLUS:
+            st.warning("📊 Tracking only, not a bet yet. Plus-money props lost about 15% in your NBA history; only this slice (DraftKings beating "
+                       "Pinnacle) was positive, on 29 picks. They're saved and graded automatically: check Snapshots → Daily results → "
+                       "'Plus money + DraftKings beats Pinnacle' after 100+ picks. The VERDICT column still says FADE because the bet rules "
+                       "haven't changed.")
         if info is not None:
             import prop_review as cal
             st.caption(f"Edges and EV use the market-blended chance: {cal.weight_note(info)}. BOTH ✓ = still +EV after the blend and a top-third matchup.")
@@ -474,7 +507,12 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
                      "Pinnacle's prices, which come with each board), or switch to All ranked picks.")
                     if filtered_view else "No prop clears the minimum edge right now. Lower it to see more.")
         else:
-            extra = {VIEW_PIN: ("PIN_EDGE",), VIEW_GAP: ("PIN_VS_DK", "FAVORS")}.get(view_name, ())
+            extra = {VIEW_PIN: ("PIN_EDGE",), VIEW_GAP: ("PIN_VS_DK", "FAVORS"), VIEW_PLUS: ("PIN_EV", "PIN_EDGE")}.get(view_name, ())
+            if track_labels is not None:
+                try:
+                    ranked = ranked.assign(TRACK=track_labels(ranked).to_numpy())
+                except Exception:
+                    pass
             shown = display(ranked, top, details, extra)
             if open_pick is None:
                 st.dataframe(shown.set_index("PICK"), use_container_width=True)
@@ -482,11 +520,14 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
                 _clickable_table(st, shown, ranked.head(top), open_pick)
             st.caption("VERDICT: ✅ BET / ⭐ STRONG BET = Pinnacle agrees by 2.5 pts or less at minus odds (the rule that won 62% in your graded NBA "
                        "props; ⭐ = the model also leans that way by 5-15 pts, the best group in NBA); 🟡 LEAN = NFL agrees picks, not proven yet; 🚫 FADE = this kind of pick has lost money, don't bet it (and don't flip sides); ⏸️ PASS = no Pinnacle price to judge. "
+                       "TRACK: ⭐ since 7:05 AM · 3/3 scans = it has held the top verdict on every scan since then; ↩️ = it dropped out and came back. "
                        "BLEND_% = your model's chance blended with the market; EV_% = what a bet at DraftKings' price is worth at that chance. "
                        "OPP_VS_POS: opponent and its rank vs this position for this stat (#1 = allows the most). PIN = Pinnacle cross-check for that side."
                        + {VIEW_SHARP: " Showing every 5/6 and 6/6 prop with a top-third matchup" + (" and positive EV." if hide_neg else "."),
                           VIEW_PIN: " PIN_EDGE = how many points more likely Pinnacle rates this side than DraftKings does (no-vig); "
                                     "smallest first, since small-gap agrees picks are the ones that won in your graded props.",
+                          VIEW_PLUS: " PIN_EV = what a 1-unit bet at DraftKings' price is worth if Pinnacle's no-vig chance is right; "
+                                     "best value first. Tracking only.",
                           VIEW_GAP: " PIN_VS_DK = Pinnacle's line vs DraftKings'. FAVORS = the side Pinnacle's line favors at DraftKings "
                                     "(a higher Pinnacle line favors the Over); ✓ = it's also the side ranked. PICK and EV_% are for the ranked side."
                           }.get(view_name, f" At most {per_game} pick(s) per game." if per_game else ""))
