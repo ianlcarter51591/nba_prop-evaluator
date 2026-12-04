@@ -3249,6 +3249,18 @@ def _bp_tag(rows: pd.DataFrame) -> None:
     st.session_state["snapshots"] = _fav_save(fv.tag_best_picks(_fav_snaps(), rows))
 
 
+def _bp_track(rows: pd.DataFrame) -> None:
+    """STRONG tracker: record every scanned prop's verdict on its snapshots (saved by the Best Picks tag that runs right after)."""
+    import strong_track
+    st.session_state["snapshots"] = strong_track.update(_fav_snaps(), rows, _now_et_text())
+
+
+def _bp_track_labels(rows: pd.DataFrame) -> pd.Series:
+    """TRACK text for Best Picks rows ('⭐ since 7:05 AM · 3/3 scans')."""
+    import strong_track
+    return strong_track.labels(_fav_snaps(), rows)
+
+
 def _bp_star(rows: pd.DataFrame) -> int:
     """Favorite the given Best Picks rows (they were saved as snapshots by the scan); returns how many were starred."""
     import favorites as fv
@@ -3444,7 +3456,8 @@ def render_best_picks() -> None:
         return
     _call_supported(best_picks.render, "best_picks.py", st=st, stats=list(ODDS_API_MARKETS), default_stats=BP_DEFAULT_STATS, list_games=_bp_games, fetch_board=_bp_fetch_board,
                       evaluate=_bp_evaluate, keep_keys=BP_KEEP_KEYS, after_scan=cloud_store.flush, star=_bp_star,
-                      credits_note=lambda: odds_credits.credits_status()[0] or "", blend_info=_blend_info, open_pick=_bp_open, tag=_bp_tag)
+                      credits_note=lambda: odds_credits.credits_status()[0] or "", blend_info=_blend_info, open_pick=_bp_open, tag=_bp_tag,
+                      track=_bp_track, track_labels=_bp_track_labels)
 
 
 def scan_board(summary: pd.DataFrame, stat_label: str, game_teams: List[str], spread: Optional[float],
