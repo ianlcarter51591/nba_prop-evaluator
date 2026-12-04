@@ -419,3 +419,13 @@ class TestBestPicksFilters(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPlusValueFilter(unittest.TestCase):
+    def test_plus_money_beating_pinnacle(self):
+        import prop_review as pr
+        d = pd.DataFrame({"SHOWN_SIDE": ["Over", "Under", "Over", "Over"], "OVER_ODDS": [120, -130, -110, 140],
+                          "UNDER_ODDS": [-150, 110, -110, -170], "PIN_EV": [2.0, 1.5, 3.0, 0.4], "STATUS": "Graded",
+                          "SHOWN_RESULT": ["Hit", "Miss", "Hit", "Hit"]})
+        self.assertEqual(list(pr._filter_picks(d, pr.PLUS_VALUE).index), [0, 1])
+        self.assertIn(pr.PLUS_VALUE, pr.FILTERS)
