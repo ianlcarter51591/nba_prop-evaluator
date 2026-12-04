@@ -25,11 +25,13 @@ SNAP_PATH = os.environ.get("SNAPSHOT_PATH", "snapshots.csv")
 MIN_MISS_PCT = 0.25                 # minutes off by 25%+ of the projection counts as a minutes miss
 KEY_COLS: List[str] = ["PLAYER", "STAT", "LINE", "GAME_DATE"]
 TEXT_COLS: List[str] = ["SNAP_ID", "TS_ET", "GAME_DATE", "GAME", "PLAYER", "STAT", "OPPONENT", "SOURCE", "SHOWN_SIDE", "EV_SIDE",
-                        "TIER_SHOWN", "FAILED_OVER", "FAILED_UNDER", "STATUS", "SHOWN_RESULT", "EV_RESULT", "WHY", "OVER_LINK", "UNDER_LINK", "PIN_FLAG", "FAV", "CLOSE_TS", "PLACED_KIND", "PLACED_SIDE", "PLACED_TS", "BP_SIDE", "BP_BOTH", "BP_SHARP", "BP_PIN", "BP_GAPSIDE", "ROOKIE"]
+                        "TIER_SHOWN", "FAILED_OVER", "FAILED_UNDER", "STATUS", "SHOWN_RESULT", "EV_RESULT", "WHY", "OVER_LINK", "UNDER_LINK", "PIN_FLAG", "FAV", "CLOSE_TS", "PLACED_KIND", "PLACED_SIDE", "PLACED_TS", "BP_SIDE", "BP_BOTH", "BP_SHARP", "BP_PIN", "BP_GAPSIDE", "ROOKIE",
+                        "TRK_VERDICT", "TRK_FIRST_TS", "TRK_SIDE", "TRK_LAST_TOP", "TRK_STATE"]
 NUM_COLS: List[str] = ["SEASON", "WEEK", "LINE", "OVER_ODDS", "UNDER_ODDS", "MU", "PROJ_MEAN", "PROJ_MIN", "RAW_AVG", "OPP_MULT", "VEGAS_TOTAL", "MIN_EXTRA",
                        "P_OVER", "P_UNDER", "PM_OVER", "PM_UNDER", "SIX_OVER", "SIX_UNDER", "ACTUAL", "ACTUAL_MIN", "STAT_ERR", "MIN_ERR", "MIN_ERR_PCT", "PIN_LINE", "PIN_P_SIDE", "DK_P_SIDE", "PIN_EV",
                        "CLOSE_LINE", "CLOSE_OVER", "CLOSE_UNDER", "CLOSE_MIN", "PLACED_ODDS", "BP_RANK", "BP_EV",
-                       "SHADOW_MU", "SHADOW_P_OVER", "SHADOW_P_UNDER", "RECENT5", "SEASON_AVG"]
+                       "SHADOW_MU", "SHADOW_P_OVER", "SHADOW_P_UNDER", "RECENT5", "SEASON_AVG",
+                       "TRK_SCANS", "TRK_TOP_SCANS", "TRK_LINE", "TRK_ODDS"]
 COLS: List[str] = TEXT_COLS + NUM_COLS
 
 
@@ -96,11 +98,12 @@ def _row_key(d: pd.DataFrame) -> pd.Series:
 
 PLACED_COLS = ["PLACED_KIND", "PLACED_SIDE", "PLACED_ODDS", "PLACED_TS"]
 BP_COLS = ["BP_SIDE", "BP_RANK", "BP_BOTH", "BP_SHARP", "BP_EV", "BP_PIN", "BP_GAPSIDE"]
+TRK_COLS = ["TRK_VERDICT", "TRK_FIRST_TS", "TRK_SIDE", "TRK_LAST_TOP", "TRK_STATE", "TRK_SCANS", "TRK_TOP_SCANS", "TRK_LINE", "TRK_ODDS"]
 
 
 def _carry_placed(allr: pd.DataFrame, key: pd.Series, out: pd.DataFrame, out_key: pd.Series) -> pd.DataFrame:
-    """A re-evaluated prop keeps its 'placed bet' record and its Best Picks tag (rank, side, ✓) from the row it replaces."""
-    for flag, cols in (("PLACED_KIND", PLACED_COLS), ("BP_SIDE", BP_COLS)):
+    """A re-evaluated prop keeps its 'placed bet' record, its Best Picks tag (rank, side, ✓) and its STRONG tracker from the row it replaces."""
+    for flag, cols in (("PLACED_KIND", PLACED_COLS), ("BP_SIDE", BP_COLS), ("TRK_VERDICT", TRK_COLS)):
         have = allr[allr[flag].astype(str) != ""].assign(_K=key).drop_duplicates("_K", keep="last").set_index("_K")
         if have.empty:
             continue
