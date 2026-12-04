@@ -429,3 +429,22 @@ class TestPinnacleViews(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPlusValue(unittest.TestCase):
+    ROWS = [row("A", ODDS=120, PIN_EV=3.0), row("B", ODDS=150, PIN_EV=0.5), row("C", ODDS=-110, PIN_EV=4.0),
+            row("D", ODDS=105, PIN_EV=1.5), row("E", ODDS=130)]
+
+    def test_only_plus_money_beating_pinnacle_best_first(self):
+        r = bp.plus_value(self.ROWS)
+        self.assertEqual(list(r["PLAYER"]), ["A", "D"])
+        self.assertEqual(bp.display(r, extra=("PIN_EV",)).iloc[0]["PIN_EV"], "+3.0%")
+        self.assertIn(bp.VIEW_PLUS, bp.VIEWS)
+
+    def test_empty(self):
+        self.assertTrue(bp.plus_value([]).empty)
+        self.assertTrue(bp.plus_value([row("Z", ODDS=120)]).empty)
+
+
+if __name__ == "__main__":
+    unittest.main()
