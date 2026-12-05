@@ -43,6 +43,8 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 import numpy as np
 import pandas as pd
 
+import defense_tags
+
 EV_CAP = 8.0
 BOTH_EDGE = 2.0
 BOTH_MATCHUP = 200.0 / 3.0
@@ -58,7 +60,7 @@ MIN_EDGE_DEFAULT = 2.5         # points over DraftKings' no-vig chance: about wh
 BIG_GAP_PP = 2.5              # Pinnacle-agrees picks with gaps over this lost money (Nov 19-28: <= 2.5 won 62%, +10%): hidden by default
 TIMER_CHOICES: Dict[str, int] = {"Off (manual only)": 0, "Every 15 min": 15, "Every 30 min": 30, "Every 60 min": 60}
 ROW_COLS = ["PLAYER", "POS", "STAT", "SIDE", "LINE", "ODDS", "GAME", "P_MODEL", "P_MARKET", "EDGE_PP", "EV_%", "SIX", "OPP", "OPP_RANK", "N_TEAMS", "PIN", "EVENT_ID", "PIN_GAP", "PIN_LINE", "RANK_NOTE", "PIN_EV"]
-SHOW_COLS = ["PICK", "VERDICT", "GAME", "ODDS", "BLEND_%", "EV_%", "OPP_VS_POS", "SIX", "PIN", "BOTH"]
+SHOW_COLS = ["PICK", "VERDICT", "GAME", "ODDS", "BLEND_%", "EV_%", "OPP_VS_POS", "DEF_TAG", "SIX", "PIN", "BOTH"]
 DETAIL_COLS = ["POS", "MODEL_%", "MARKET_%", "EDGE_PP", "MODEL", "MATCHUP", "SCORE"]
 
 
@@ -206,9 +208,11 @@ def display(ranked: pd.DataFrame, top: int = 25, details: bool = False, extra: S
     if d.empty:
         return pd.DataFrame(columns=cols)
     rk, n = pd.to_numeric(d["OPP_RANK"], errors="coerce"), pd.to_numeric(d["N_TEAMS"], errors="coerce")
+    tough = defense_tags.tough_rank(rk, n)                     # shown with #1 = the toughest defense
     note = d["RANK_NOTE"].fillna("").astype(str) if "RANK_NOTE" in d else pd.Series("", index=d.index)
-    vs = np.where(rk.notna(), d["OPP"].astype(str) + " #" + rk.fillna(0).astype(int).astype(str) + " of " + n.fillna(0).astype(int).astype(str),
+    vs = np.where(tough.notna(), d["OPP"].astype(str) + " #" + tough.fillna(0).astype(int).astype(str) + " of " + n.fillna(0).astype(int).astype(str),
                   np.where(note.str.len() > 0, "no rank: " + note, "no rank"))
+    deftag = defense_tags.tags(d["SIDE"].astype(str), rk, n, d["STAT"])
     return pd.DataFrame({
         "PICK": d["PLAYER"].astype(str) + " " + d["SIDE"].astype(str) + " " + d["LINE"].map(lambda x: f"{x:g}") + " " + d["STAT"].astype(str),
         "VERDICT": d["VERDICT"] if "VERDICT" in d else "",
@@ -216,7 +220,7 @@ def display(ranked: pd.DataFrame, top: int = 25, details: bool = False, extra: S
         "POS": d["POS"], "GAME": d["GAME"], "ODDS": d["ODDS"].map(lambda x: "" if pd.isna(x) else f"{int(x):+d}"),
         "MODEL_%": d["P_MODEL"].round(1), "MARKET_%": d["P_MARKET"].round(1),
         "BLEND_%": pd.to_numeric(d["BLEND_%"], errors="coerce").round(1) if "BLEND_%" in d else d["P_MODEL"].round(1), "EDGE_PP": d["EDGE_PP"].round(1), "EV_%": d["EV_%"].round(1),
-        "OPP_VS_POS": vs, "MODEL": d["MODEL"].round(0), "MATCHUP": d["MATCHUP"].round(0), "SCORE": d["SCORE"].round(1),
+        "OPP_VS_POS": vs, "DEF_TAG": deftag, "MODEL": d["MODEL"].round(0), "MATCHUP": d["MATCHUP"].round(0), "SCORE": d["SCORE"].round(1),
         "BOTH": d["BOTH"].map({True: "✓", False: ""}), "SIX": d["SIX"].map(lambda x: "" if x is None or pd.isna(x) else f"{int(x)}/6"),
         "PIN": [f"{p} ⚠️ big gap: check news" if pd.notna(gp) and abs(gp) > BIG_GAP_PP else p
                 for p, gp in zip(d["PIN"], pd.to_numeric(d.get("PIN_GAP", pd.Series(np.nan, index=d.index)), errors="coerce"))],
@@ -522,7 +526,10 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
                        "props; ⭐ = the model also leans that way by 5-15 pts, the best group in NBA); 🟡 LEAN = NFL agrees picks, not proven yet; 🚫 FADE = this kind of pick has lost money, don't bet it (and don't flip sides); ⏸️ PASS = no Pinnacle price to judge. "
                        "TRACK: ⭐ since 7:05 AM · 3/3 scans = it has held the top verdict on every scan since then; ↩️ = it dropped out and came back. "
                        "BLEND_% = your model's chance blended with the market; EV_% = what a bet at DraftKings' price is worth at that chance. "
-                       "OPP_VS_POS: opponent and its rank vs this position for this stat (#1 = allows the most). PIN = Pinnacle cross-check for that side."
+                       "OPP_VS_POS: opponent and its rank vs this position for this stat (#1 = the TOUGHEST defense, #30 = the softest). "
+                       "DEF_TAG: 🛡️ Top 5 / Top 10 D or 🎯 Bottom 10 / Bottom 5 D for this stat; ✅ = the matchup fits the side (Over vs a bottom-10 "
+                       "D, Under vs a top-5 D), ⚠️ = it works against it (Over vs a top-10 D, Under vs a bottom-10 D). Still being tested: "
+                       "Snapshots → Daily results has a filter for each. PIN = Pinnacle cross-check for that side."
                        + {VIEW_SHARP: " Showing every 5/6 and 6/6 prop with a top-third matchup" + (" and positive EV." if hide_neg else "."),
                           VIEW_PIN: " PIN_EDGE = how many points more likely Pinnacle rates this side than DraftKings does (no-vig); "
                                     "smallest first, since small-gap agrees picks are the ones that won in your graded props.",
