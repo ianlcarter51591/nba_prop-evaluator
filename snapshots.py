@@ -26,12 +26,12 @@ MIN_MISS_PCT = 0.25                 # minutes off by 25%+ of the projection coun
 KEY_COLS: List[str] = ["PLAYER", "STAT", "LINE", "GAME_DATE"]
 TEXT_COLS: List[str] = ["SNAP_ID", "TS_ET", "GAME_DATE", "GAME", "PLAYER", "STAT", "OPPONENT", "SOURCE", "SHOWN_SIDE", "EV_SIDE",
                         "TIER_SHOWN", "FAILED_OVER", "FAILED_UNDER", "STATUS", "SHOWN_RESULT", "EV_RESULT", "WHY", "OVER_LINK", "UNDER_LINK", "PIN_FLAG", "FAV", "CLOSE_TS", "PLACED_KIND", "PLACED_SIDE", "PLACED_TS", "BP_SIDE", "BP_BOTH", "BP_SHARP", "BP_PIN", "BP_GAPSIDE", "ROOKIE",
-                        "TRK_VERDICT", "TRK_FIRST_TS", "TRK_SIDE", "TRK_LAST_TOP", "TRK_STATE"]
+                        "TRK_VERDICT", "TRK_FIRST_TS", "TRK_SIDE", "TRK_LAST_TOP", "TRK_STATE", "DEF_TAG"]
 NUM_COLS: List[str] = ["SEASON", "WEEK", "LINE", "OVER_ODDS", "UNDER_ODDS", "MU", "PROJ_MEAN", "PROJ_MIN", "RAW_AVG", "OPP_MULT", "VEGAS_TOTAL", "MIN_EXTRA",
                        "P_OVER", "P_UNDER", "PM_OVER", "PM_UNDER", "SIX_OVER", "SIX_UNDER", "ACTUAL", "ACTUAL_MIN", "STAT_ERR", "MIN_ERR", "MIN_ERR_PCT", "PIN_LINE", "PIN_P_SIDE", "DK_P_SIDE", "PIN_EV",
                        "CLOSE_LINE", "CLOSE_OVER", "CLOSE_UNDER", "CLOSE_MIN", "PLACED_ODDS", "BP_RANK", "BP_EV",
                        "SHADOW_MU", "SHADOW_P_OVER", "SHADOW_P_UNDER", "RECENT5", "SEASON_AVG",
-                       "TRK_SCANS", "TRK_TOP_SCANS", "TRK_LINE", "TRK_ODDS"]
+                       "TRK_SCANS", "TRK_TOP_SCANS", "TRK_LINE", "TRK_ODDS", "DEF_RANK", "DEF_N"]
 COLS: List[str] = TEXT_COLS + NUM_COLS
 
 
@@ -41,6 +41,21 @@ def _failed(six_side: Optional[Mapping[str, Any]]) -> str:
         return ""
     return "; ".join(f"{c['label']}{'' if c.get('verified', True) else ' (unverified)'}"
                      for c in six_side.get("checks", []) if not c.get("passed"))
+
+
+def _defense(res: Mapping[str, Any], stat_label: str, side: str) -> Dict[str, Any]:
+    """DEF_RANK (1 = toughest), DEF_N and DEF_TAG for the snapshot, from the opponent's rank vs this position (NBA opp_detail.pos,
+    else the all-player rank; NFL matchup)."""
+    od = res.get("opp_detail") or {}
+    src = od.get("pos") or od or res.get("matchup") or {}
+    r, n = src.get("rank"), src.get("n_teams")
+    try:
+        import defense_tags
+        t = defense_tags.one(r, n)
+        tag = defense_tags.tag_one(side or "Over", r, n, stat_label) if t is not None else ""
+    except ImportError:
+        t, tag = None, ""
+    return {"DEF_RANK": t, "DEF_N": n if t is not None else None, "DEF_TAG": tag}
 
 
 def make_row(res: Mapping[str, Any], ctx: Mapping[str, Any], stat_label: str, line: float, over: float, under: float,
@@ -66,6 +81,7 @@ def make_row(res: Mapping[str, Any], ctx: Mapping[str, Any], stat_label: str, li
         "OVER_LINK": links[0], "UNDER_LINK": links[1],
         "PIN_FLAG": (pin or {}).get("FLAG", ""), "PIN_LINE": (pin or {}).get("PIN_LINE"), "PIN_P_SIDE": (pin or {}).get("PIN_P_SIDE"),
         "DK_P_SIDE": (pin or {}).get("DK_P_SIDE"), "PIN_EV": (pin or {}).get("PIN_EV"),
+        **_defense(res, stat_label, shown),
         "SHADOW_MU": (res.get("shadow") or {}).get("mu"), "SHADOW_P_OVER": (res.get("shadow") or {}).get("p_over"),
         "SHADOW_P_UNDER": (res.get("shadow") or {}).get("p_under"),
         "ROOKIE": "Y" if res.get("rookie") else "", "RECENT5": res.get("recent5"), "SEASON_AVG": res.get("season_avg"),
