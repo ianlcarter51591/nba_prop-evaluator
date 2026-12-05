@@ -429,3 +429,17 @@ class TestPlusValueFilter(unittest.TestCase):
                           "SHOWN_RESULT": ["Hit", "Miss", "Hit", "Hit"]})
         self.assertEqual(list(pr._filter_picks(d, pr.PLUS_VALUE).index), [0, 1])
         self.assertIn(pr.PLUS_VALUE, pr.FILTERS)
+
+
+class TestMatchupFilters(unittest.TestCase):
+    def test_matchup_filters_use_saved_tough_rank(self):
+        import prop_review as pr
+        d = pd.DataFrame({"SHOWN_SIDE": ["Over", "Over", "Under", "Under", "Over"], "DEF_RANK": [25, 3, 2, 28, None],
+                          "DEF_N": [30, 30, 30, 30, None], "OVER_ODDS": -110, "UNDER_ODDS": -110, "STATUS": "Graded"})
+        self.assertEqual(list(pr._filter_picks(d, "Matchup: Over vs bottom-10 defense").index), [0])
+        self.assertEqual(list(pr._filter_picks(d, "Matchup: Under vs top-5 defense").index), [2])
+        self.assertEqual(list(pr._filter_picks(d, "Matchup ✅ fits the side").index), [0, 2])
+        self.assertEqual(list(pr._filter_picks(d, "Matchup ⚠️ against the side").index), [1, 3])
+        self.assertTrue(pr._filter_picks(d.drop(columns="DEF_RANK"), "Matchup ✅ fits the side").empty)
+        for f in pr.MATCHUP_FILTERS:
+            self.assertIn(f, pr.FILTERS)
