@@ -60,7 +60,7 @@ class TestRankStatus(unittest.TestCase):
         shown = bp.display(bp.rank_picks([row], min_edge=-99))
         self.assertEqual(shown["OPP_VS_POS"][0], "no rank: league data didn't load: refresh to retry")
         ok = bp.make_row(res, "Points", 20.5, "G", "PG", "BOS", 4, 30, rank_note="ignored")
-        self.assertEqual(bp.display(bp.rank_picks([ok], min_edge=-99))["OPP_VS_POS"][0], "BOS #4 of 30")
+        self.assertEqual(bp.display(bp.rank_picks([ok], min_edge=-99))["OPP_VS_POS"][0], "BOS #27 of 30")   # internal #4 softest = #27 with 1 = toughest
         old = bp.make_row(res, "Points", 20.5, "G", "PG", "BOS", None, None)                       # NFL / older callers
         self.assertEqual(bp.display(bp.rank_picks([old], min_edge=-99))["OPP_VS_POS"][0], "no rank")
 
