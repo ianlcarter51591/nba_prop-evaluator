@@ -81,6 +81,7 @@ import cloud_store
 import odds_credits
 import pin_check
 import best_picks
+import defense_tags
 import prop_review
 import shadow_models
 import verdict
@@ -2360,25 +2361,35 @@ def render_matchup_injury(res: Dict[str, Any], stat_category: str) -> None:
         st.markdown("#### 🎯 Opponent vs this stat by position")
         m = st.columns(4)
         all_tone = "good" if od["rank"] <= 10 else "bad" if od["rank"] > od["n_teams"] - 10 else "neutral"
+        tough_all = defense_tags.one(od["rank"], od["n_teams"])          # shown with #1 = the toughest defense
         if pos:
             who = POS_GROUP_NAMES.get(pos["group"], pos["group"]).upper()
-            _metric(m[0], f"{od['abbr']} RANK VS {who} ({stat_category.upper()})", f"#{pos['rank']} of {pos['n_teams']}",
+            tough_pos = defense_tags.one(pos["rank"], pos["n_teams"])
+            _metric(m[0], f"{od['abbr']} RANK VS {who} ({stat_category.upper()}, 1 = TOUGHEST)", f"#{tough_pos} of {pos['n_teams']}",
                     "good" if pos["rank"] <= 10 else "bad" if pos["rank"] > pos["n_teams"] - 10 else "neutral")
             _metric(m[1], f"ALLOWED VS NORMAL ({who})", f"{(pos['index'] - 1) * 100:+.1f}%", _tone(pos["index"] - 1))
-            _metric(m[2], "ALL-PLAYER RANK", f"#{od['rank']} of {od['n_teams']}", all_tone)
+            _metric(m[2], "ALL-PLAYER RANK (1 = TOUGHEST)", f"#{tough_all} of {od['n_teams']}", all_tone)
+            tag_rank, tag_n = pos["rank"], pos["n_teams"]
         else:
-            _metric(m[0], f"{od['abbr']} RANK ({stat_category.upper()})", f"#{od['rank']} of {od['n_teams']}", all_tone)
+            _metric(m[0], f"{od['abbr']} RANK ({stat_category.upper()}, 1 = TOUGHEST)", f"#{tough_all} of {od['n_teams']}", all_tone)
             _metric(m[1], "ALLOWED VS NORMAL", f"{(od['factor'] - 1) * 100:+.1f}%", _tone(od["factor"] - 1))
             _metric(m[2], "STAT MULT / OLD INDEX", f"x{od['mult']:.3f} / x{od['mult_old']:.3f}")
+            tag_rank, tag_n = od["rank"], od["n_teams"]
         _metric(m[3], "OPP MULT USED", f"x{od['mult_final']:.3f}", _tone(od["mult_final"] - 1))
+        shown_side = ((res.get("six_point") or {}).get("best")) or ""
+        tag = defense_tags.tag_one(shown_side or "Over", tag_rank, tag_n, stat_category)
+        if tag:
+            st.markdown(f"**Matchup tag:** {tag if shown_side else tag.lstrip('✅⚠️ ')}"
+                        + (f" (for the {shown_side})" if shown_side and tag[:1] in "✅⚠" else ""))
         if pos:
             st.caption(f"{res['player_name']} is listed as **{pos['abbr']}**, so he is compared with {POS_GROUP_NAMES.get(pos['group'], pos['group'])} "
-                       f"(G = PG/SG, F = SF/PF/GF, C = C/FC). Rank 1 = the defense allows the most of this stat to that position relative to each "
-                       f"player's own average ({pos['n']} player-games, shrunk toward 1.00).")
-            st.dataframe(pd.DataFrame(pos["by_group"]).assign(GROUP=lambda d: d["GROUP"].map(lambda g: f"vs {POS_GROUP_NAMES.get(g, g)}")).round(1),
+                       f"(G = PG/SG, F = SF/PF/GF, C = C/FC). Rank 1 = the TOUGHEST defense: it allows the least of this stat to that position relative "
+                       f"to each player's own average ({pos['n']} player-games, shrunk toward 1.00). #{pos['n_teams']} = the softest.")
+            st.dataframe(defense_tags.flip_table(pd.DataFrame(pos["by_group"]), n=pos["n_teams"])
+                         .assign(GROUP=lambda d: d["GROUP"].map(lambda g: f"vs {POS_GROUP_NAMES.get(g, g)}")).round(1),
                          use_container_width=True, hide_index=True)
-            with st.expander(f"All {pos['n_teams']} defenses vs {POS_GROUP_NAMES.get(pos['group'], pos['group'])} for {stat_category}"):
-                st.dataframe(pd.DataFrame(pos["all_teams"]).round(1), use_container_width=True, hide_index=True)
+            with st.expander(f"All {pos['n_teams']} defenses vs {POS_GROUP_NAMES.get(pos['group'], pos['group'])} for {stat_category} (1 = toughest)"):
+                st.dataframe(defense_tags.flip_table(pd.DataFrame(pos["all_teams"]), n=pos["n_teams"]).round(1), use_container_width=True, hide_index=True)
         else:
             st.caption("Position ranks unavailable (ESPN doesn't list this player's position or the league logs haven't loaded), so this shows "
                        "the all-player rank.")
@@ -2387,7 +2398,7 @@ def render_matchup_injury(res: Dict[str, Any], stat_category: str) -> None:
             bits.append(f"vs the 10 softest defenses: {od['soft_avg']:.1f} ({od['soft_n']} g)")
         if od["tough_avg"] is not None:
             bits.append(f"vs the 10 toughest: {od['tough_avg']:.1f} ({od['tough_n']} g)")
-        st.caption(f"All-player rank: 1 = allows the most of this stat relative to each opposing player's own average ({od['games']} games of data, shrunk toward 1.00); "
+        st.caption(f"All-player rank: 1 = the toughest defense (allows the least of this stat relative to each opposing player's own average) ({od['games']} games of data, shrunk toward 1.00); "
                    f"stat multiplier x{od['mult']:.3f}, old index x{od['mult_old']:.3f}. The multiplier and the six-point defense check still use the all-player rank. "
                    + (" · ".join(bits) + ". Splits are context only: tiny samples." if bits else ""))
     inj = res.get("injury") or {}
