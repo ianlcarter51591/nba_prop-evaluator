@@ -117,9 +117,10 @@ def check_defense(spec: SportSpec, side: str, season_rank: Optional[int], season
     ok = (rank_supports(side, int(season_rank), int(season_n), spec.rank_cutoff)
           and rank_supports(side, int(recent_rank), int(recent_n), spec.rank_cutoff))
     want = f"{spec.rank_cutoff} softest" if side == "Over" else f"{spec.rank_cutoff} toughest"
+    s_t, r_t = int(season_n) + 1 - int(season_rank), int(recent_n) + 1 - int(recent_rank)     # shown with 1 = toughest
     return Check("defensive_rank", label, bool(ok),
-                 f"{who}season #{season_rank} of {season_n}, last {spec.recent_games} games #{recent_rank} of {recent_n} "
-                 f"(1 = softest); {side} needs both in the {want}")
+                 f"{who}season #{s_t} of {season_n}, last {spec.recent_games} games #{r_t} of {recent_n} "
+                 f"(1 = toughest); {side} needs both in the {want}")
 
 
 def check_injury(flagged: Optional[Sequence[str]], hint: str = "") -> Check:
