@@ -383,7 +383,7 @@ def render_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAME_DAT
 # ====================================================================================================
 
 BREAK_EVEN = 100.0 * 110.0 / 210.0
-FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
+FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Matchup: Over vs bottom-10 defense", "Matchup: Under vs top-5 defense", "Matchup ✅ fits the side", "Matchup ⚠️ against the side", "Verdict BET/STRONG + matchup ✅", "Verdict BET/STRONG + matchup ⚠️", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
 
 
 def _regrade(p: pd.DataFrame, side: pd.Series, price: Any) -> pd.DataFrame:
@@ -457,6 +457,8 @@ def _shown_odds(d: pd.DataFrame) -> pd.Series:
                      index=d.index)
 
 
+MATCHUP_FILTERS = ("Matchup: Over vs bottom-10 defense", "Matchup: Under vs top-5 defense", "Matchup ✅ fits the side",
+                   "Matchup ⚠️ against the side", "Verdict BET/STRONG + matchup ✅", "Verdict BET/STRONG + matchup ⚠️")
 PLUS_VALUE = "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)"
 PLUS_VALUE_EV = 1.0           # % value at DraftKings' price if Pinnacle's no-vig chance is right
 
@@ -490,6 +492,19 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
         lv = verdict.column(d["SHOWN_SIDE"].astype(str), _shown_odds(d), d["PIN_FLAG"], gap, pd.Series(np.nan, index=d.index), d["STAT"],
                             model_edge=edge)
         return d[lv.isin([verdict.STRONG] if how.endswith("only") else [verdict.BET, verdict.STRONG, verdict.LEAN])]
+    if how in MATCHUP_FILTERS:
+        if not {"DEF_RANK", "DEF_N", "SHOWN_SIDE"} <= set(d.columns):
+            return d.iloc[0:0]
+        import defense_tags as dt
+        t, n = pd.to_numeric(d["DEF_RANK"], errors="coerce"), pd.to_numeric(d["DEF_N"], errors="coerce")
+        over = d["SHOWN_SIDE"].astype(str).str.lower().isin(["over", "yes"])
+        f = dt.fit(d["SHOWN_SIDE"].astype(str), t, n)
+        base = _filter_picks(d, "Verdict: BET picks (current rule)") if how.startswith("Verdict") else d
+        keep = {"Matchup: Over vs bottom-10 defense": over & (t > n - dt.OVER_FIT_BOTTOM),
+                "Matchup: Under vs top-5 defense": ~over & (t <= dt.UNDER_FIT_TOP),
+                "Matchup ✅ fits the side": f.eq("✅"), "Matchup ⚠️ against the side": f.eq("⚠️"),
+                "Verdict BET/STRONG + matchup ✅": f.eq("✅"), "Verdict BET/STRONG + matchup ⚠️": f.eq("⚠️")}[how]
+        return base[keep.reindex(base.index, fill_value=False)]
     if how == "Rookies (no last season)":
         return d[d["ROOKIE"].fillna("").astype(str).eq("Y")] if "ROOKIE" in d.columns else d.iloc[0:0]
     if how == "Plus-money picks":
@@ -695,6 +710,13 @@ def render_daily(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: s
                        "Rookies (no last season)": "Props on players with no last-season NBA games (saved from Nov 29 on). In "
                                                    "Nov 19-28 rookie Unders won (+6%, 131 picks) and rookie Overs lost (-22%, 49): "
                                                    "watch whether that holds before changing the verdict.",
+                       "Matchup: Over vs bottom-10 defense": "Overs against one of the 10 softest defenses for this stat and position. " + "Uses the defense rank saved with each snapshot (1 = toughest, vs this position for this stat), so only props evaluated after the matchup-tag update count. ",
+                       "Matchup: Under vs top-5 defense": "Unders against one of the 5 toughest defenses. " + "Uses the defense rank saved with each snapshot (1 = toughest, vs this position for this stat), so only props evaluated after the matchup-tag update count. ",
+                       "Matchup ✅ fits the side": "Over vs a bottom-10 D or Under vs a top-5 D (the DEF_TAG ✅). " + "Uses the defense rank saved with each snapshot (1 = toughest, vs this position for this stat), so only props evaluated after the matchup-tag update count. ",
+                       "Matchup ⚠️ against the side": "Over vs a top-10 D or Under vs a bottom-10 D (the DEF_TAG ⚠️). " + "Uses the defense rank saved with each snapshot (1 = toughest, vs this position for this stat), so only props evaluated after the matchup-tag update count. ",
+                       "Verdict BET/STRONG + matchup ✅": "Today's BET / STRONG rule picks whose matchup fits. Compare with the ⚠️ version: if ✅ clearly "
+                                                         "beats ⚠️ over 100+ picks, the matchup becomes part of the verdict. " + "Uses the defense rank saved with each snapshot (1 = toughest, vs this position for this stat), so only props evaluated after the matchup-tag update count. ",
+                       "Verdict BET/STRONG + matchup ⚠️": "Today's BET / STRONG rule picks whose matchup works against them. " + "Uses the defense rank saved with each snapshot (1 = toughest, vs this position for this stat), so only props evaluated after the matchup-tag update count. ",
                        PLUS_VALUE: "Tracking only, not a bet yet. Sides at +100 or longer where DraftKings' price is worth 1%+ if Pinnacle's "
                                    "no-vig chance is right (PIN_EV). Plus money overall lost about 15% in NBA; this small slice was positive "
                                    "(13 NBA and 16 NFL picks through Dec 3). Judge it after 100+ graded picks: positive ROI then = make it a verdict.",
