@@ -1939,7 +1939,8 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
             sides[nm] = {"odds": float(od_), "p_model": pc * 100.0, "p_market": dv_ * 100.0,
                          "edge_pp": (pc - dv_) * 100.0, "ev_pct": ev_ * 100.0}
 
-        cur_vals = played[played["SEASON"] == "current"][stat_col].to_numpy(float)
+        played_cur_all = played[played["SEASON"] == "current"]
+        cur_vals = played_cur_all[stat_col].to_numpy(float)
         this_season = {"n": len(cur_vals), "avg": float(np.mean(cur_vals)) if len(cur_vals) else None,
                        "median": float(np.median(cur_vals)) if len(cur_vals) else None,
                        "over": int(np.sum(cur_vals > line)), "under": int(np.sum(cur_vals < line)),
@@ -2008,9 +2009,11 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
             "b2b_calibrated": bool(b2b_effects),
             "injury": inj_out, "opp_detail": opp_detail, "vegas": vegas_detail,
             "b2b": {"status": b2b_state, "mult": b2b_mult, "opponent": opponent or "", "game_date": game_day.isoformat()},
+            "season_log": [{"opp": str(a), "stat": float(v), "minutes": float(m)}
+                           for a, v, m in zip(_opp_abbr(played_cur_all["OPPONENT"]), played_cur_all[stat_col], played_cur_all["MINUTES"])],
             "gamelog_details": [
-                {"stat_value": float(v), "season": s, "x_label": f"{d}<br>{o}"}
-                for v, s, d, o in zip(vals, recent["SEASON"], recent["DATE"], recent["OPPONENT"])
+                {"stat_value": float(v), "season": s, "x_label": f"{d}<br>{o}", "date": str(d), "matchup": str(o), "opp": str(a)}
+                for v, s, d, o, a in zip(vals, recent["SEASON"], recent["DATE"], recent["OPPONENT"], _opp_abbr(recent["OPPONENT"]))
             ],
         }
     except Exception as e:
@@ -2504,6 +2507,7 @@ def render_results(res: Dict[str, Any], ctx: Dict[str, Any]) -> None:
     gl = pd.DataFrame(res["gamelog_details"])
     if gl.empty:
         return
+    gl, def_note = gamelog_defense(gl, res.get("opp_detail"), float(line_val))
     colors = np.where(gl["stat_value"] > line_val, "#22c55e", np.where(gl["stat_value"] < line_val, "#ef4444", "#94a3b8"))
     fig = go.Figure()
     fig.add_trace(go.Bar(
@@ -2521,6 +2525,87 @@ def render_results(res: Dict[str, Any], ctx: Dict[str, Any]) -> None:
         yaxis=dict(showgrid=True, gridcolor="#e2e8f0", tickfont=dict(color="#0f172a")),
     )
     st.plotly_chart(fig, use_container_width=True)
+    render_gamelog_defense(gl, def_note, res, float(line_val))
+
+
+def gamelog_defense(gl: pd.DataFrame, opp_detail: Optional[Dict[str, Any]], line: float) -> Tuple[pd.DataFrame, str]:
+    """Adds each past opponent's defensive rank vs this player's position for this stat (1 = toughest, this season's table),
+    its tier and the result vs the line; puts 'D #n' under each bar label. (frame, note: '' when ranked, else why not)."""
+    pos = (opp_detail or {}).get("pos") if isinstance(opp_detail, dict) else None
+    if not pos or "opp" not in gl.columns:
+        return gl.assign(D_RANK=np.nan, TIER=""), "Defensive ranks need the player's position and the league table (not loaded for this prop)."
+    n = int(pos["n_teams"])
+    t = defense_tags.ranks_for(gl["opp"], pos.get("all_teams"), n)
+    out = gl.assign(D_RANK=t, TIER=defense_tags.tier(t, pd.Series(n, index=gl.index)), N_TEAMS=n,
+                    VS_LINE=np.where(gl["stat_value"] > line, "Over", np.where(gl["stat_value"] < line, "Under", "Push")))
+    out["x_label"] = out["x_label"] + np.where(t.notna(), "<br>D #" + t.fillna(0).astype(int).astype(str), "")
+    return out, ""
+
+
+TIER_ORDER: List[str] = ["Top 10 D", "Middle", "Bottom 10 D"]
+
+
+def tier_band(rank: pd.Series, n_teams: int) -> pd.Series:
+    """'Top 10 D' (shown rank 1-10, 1 = toughest), 'Bottom 10 D' (the 10 softest) or 'Middle'; '' where unranked."""
+    r = pd.to_numeric(rank, errors="coerce")
+    out = np.select([r <= 10, r > n_teams - 10], ["Top 10 D", "Bottom 10 D"], "Middle")
+    return pd.Series(np.where(r.notna(), out, ""), index=rank.index, dtype=object)
+
+
+def tier_splits(season_log: Optional[List[Dict[str, Any]]], pos: Optional[Dict[str, Any]], line: float) -> pd.DataFrame:
+    """
+    This season's games split by the opponent's defensive tier against this player's position for this stat.
+    Per tier: GAMES, AVG (mean of the stat), PER_36 = 36 * sum(stat) / sum(minutes) (pooled, so a short night counts less),
+    OVER = games above tonight's line, HIT_% = OVER / (games that weren't a push). Plus an 'All games' row as the baseline.
+    """
+    cols = ["TIER", "GAMES", "AVG", "PER_36", "OVER", "HIT_%"]
+    if not season_log or not pos:
+        return pd.DataFrame(columns=cols)
+    g = pd.DataFrame(season_log)
+    n = int(pos["n_teams"])
+    g["TIER"] = tier_band(defense_tags.ranks_for(g["opp"], pos.get("all_teams"), n), n)
+    g = g[g["TIER"] != ""]
+    if g.empty:
+        return pd.DataFrame(columns=cols)
+    g = g.assign(OVER=(g["stat"] > line).astype(int), DECIDED=(g["stat"] != line).astype(int))
+    both = pd.concat([g, g.assign(TIER="All games")], ignore_index=True)
+    t = both.groupby("TIER").agg(GAMES=("stat", "size"), AVG=("stat", "mean"), S=("stat", "sum"), M=("minutes", "sum"),
+                                 OVER=("OVER", "sum"), DECIDED=("DECIDED", "sum"))
+    t["PER_36"] = 36.0 * t["S"] / t["M"].where(t["M"] > 0)
+    t["HIT_%"] = 100.0 * t["OVER"] / t["DECIDED"].where(t["DECIDED"] > 0)
+    t = t.reindex([x for x in TIER_ORDER + ["All games"] if x in t.index])
+    return t.reset_index()[cols].round({"AVG": 1, "PER_36": 1, "HIT_%": 0})
+
+
+def render_gamelog_defense(gl: pd.DataFrame, note: str, res: Optional[Dict[str, Any]] = None, line: Optional[float] = None) -> None:
+    """Last-10 opponents with their defensive rank, then this season's splits by defensive tier (avg, per-36, hit rate vs
+    tonight's line), with tonight's opponent's tier marked."""
+    if note:
+        st.caption(note)
+        return
+    n = int(gl["N_TEAMS"].iloc[0])
+    table = pd.DataFrame({
+        "DATE": gl["date"], "GAME": gl["matchup"], "STAT": gl["stat_value"], "VS LINE": gl["VS_LINE"],
+        f"D RANK (1 = TOUGHEST, OF {n})": gl["D_RANK"].astype("Int64"), "TIER": gl["TIER"],
+        "SEASON": np.where(gl["season"] == "current", "this", "last")}).iloc[::-1].reset_index(drop=True)
+    st.dataframe(table, use_container_width=True, hide_index=True)
+    if res is None or line is None:
+        return
+    pos = (res.get("opp_detail") or {}).get("pos")
+    splits = tier_splits(res.get("season_log"), pos, float(line))
+    st.markdown("#### 🛡️ Tier splits (this season)")
+    if splits.empty:
+        st.caption("No ranked games this season yet.")
+        return
+    tonight = tier_band(pd.Series([defense_tags.one(pos["rank"], pos["n_teams"])], dtype=float), int(pos["n_teams"])).iloc[0]
+    shown = splits.assign(**{"TONIGHT": np.where(splits["TIER"] == tonight, "◀ tonight", "")})
+    shown = shown.rename(columns={"PER_36": "PER 36 MIN", "OVER": f"OVER {float(line):g}", "HIT_%": "OVER HIT %"})
+    st.dataframe(shown, use_container_width=True, hide_index=True)
+    small = splits[(splits["TIER"] != "All games") & (splits["GAMES"] < 5)]["TIER"].tolist()
+    st.caption("Top 10 D = the 10 toughest defenses against this player's position for this stat (this season's table), Bottom 10 D = "
+               "the 10 softest. PER 36 MIN pools the tier's games, so a blowout or foul-trouble night counts less than in AVG: if AVG "
+               "is low but PER 36 MIN isn't, the dip was minutes, not the defense. OVER HIT % is against tonight's line."
+               + (f" Fewer than 5 games in: {', '.join(small)}, so treat those rows as a hint." if small else ""))
 
 
 def render_bet_log() -> None:
