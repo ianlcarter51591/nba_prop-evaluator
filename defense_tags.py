@@ -92,6 +92,18 @@ def shown_text(abbr: str, rank: Any, n_teams: Any) -> str:
     return f"{abbr} #{t} of {int(n_teams)}" if t is not None else ""
 
 
+def ranks_for(opps: pd.Series, board: Optional[Any], n_teams: Any) -> pd.Series:
+    """Shown rank (1 = toughest) of each opponent abbreviation, from a board of internal ranks [{TEAM, RANK}, ...]
+    (1 = softest); NaN where the team isn't on it. Vectorised map."""
+    if not board:
+        return pd.Series(np.nan, index=opps.index)
+    b = pd.DataFrame(board)
+    if not {"TEAM", "RANK"} <= set(b.columns):
+        return pd.Series(np.nan, index=opps.index)
+    internal = opps.astype(str).str.upper().map(dict(zip(b["TEAM"].astype(str).str.upper(), b["RANK"])))
+    return tough_rank(internal, pd.Series(n_teams, index=opps.index))
+
+
 def flip_table(df: pd.DataFrame, col: str = "RANK", n: Optional[int] = None) -> pd.DataFrame:
     """Copy of a rank table with `col` flipped to 1 = toughest (n = number of teams; default the max rank) and re-sorted."""
     if df is None or df.empty or col not in df.columns:
