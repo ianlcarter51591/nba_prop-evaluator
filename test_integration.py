@@ -962,3 +962,37 @@ class TestPositionPanel(unittest.TestCase):
             self.assertEqual(app.with_pos("Unknown Guy"), "Unknown Guy")
         with patch.object(app, "_name_positions", side_effect=RuntimeError("down")):
             self.assertEqual(app.with_pos("Anyone"), "Anyone")
+
+
+class TestGamelogDefense(unittest.TestCase):
+    def test_ranks_labels_and_summary(self):
+        app = load_app()
+        gl = pd.DataFrame({"stat_value": [5.0, 9.0, 10.0], "season": ["current"] * 3, "x_label": ["d1<br>@ PHI", "d2<br>vs. NY", "d3<br>@ SA"],
+                           "date": ["d1", "d2", "d3"], "matchup": ["@ PHI", "vs. NY", "@ SA"], "opp": ["PHI", "NYK", "SAS"]})
+        pos = {"n_teams": 30, "all_teams": [{"TEAM": "PHI", "RANK": 30}, {"TEAM": "NYK", "RANK": 1}, {"TEAM": "SAS", "RANK": 15}]}
+        out, note = app.gamelog_defense(gl, {"pos": pos}, 7.5)
+        self.assertEqual(note, "")
+        self.assertEqual(list(out["D_RANK"]), [1, 30, 16])
+        self.assertEqual(list(out["TIER"]), ["Top 5 D", "Bottom 5 D", ""])
+        self.assertTrue(out["x_label"].iloc[0].endswith("<br>D #1"))
+        self.assertEqual(list(out["VS_LINE"]), ["Under", "Over", "Over"])
+        _, note2 = app.gamelog_defense(gl, None, 7.5)
+        self.assertIn("need", note2)
+
+
+class TestTierSplits(unittest.TestCase):
+    def test_splits_per36_and_hit_rate(self):
+        app = load_app()
+        pos = {"n_teams": 30, "rank": 30, "all_teams": [{"TEAM": "NYK", "RANK": 30}, {"TEAM": "PHI", "RANK": 1}, {"TEAM": "SAS", "RANK": 15}]}
+        log = [{"opp": "NYK", "stat": 4.0, "minutes": 36.0}, {"opp": "NYK", "stat": 6.0, "minutes": 18.0},      # NYK -> #1 toughest
+               {"opp": "PHI", "stat": 10.0, "minutes": 30.0}, {"opp": "PHI", "stat": 7.5, "minutes": 30.0},     # PHI -> #30 softest
+               {"opp": "SAS", "stat": 8.0, "minutes": 32.0}, {"opp": "BOS", "stat": 20.0, "minutes": 40.0}]     # BOS unranked: left out
+        t = app.tier_splits(log, pos, 7.5).set_index("TIER")
+        self.assertEqual(list(t.index), ["Top 10 D", "Middle", "Bottom 10 D", "All games"])
+        self.assertEqual(t.loc["Top 10 D", "GAMES"], 2)
+        self.assertAlmostEqual(t.loc["Top 10 D", "PER_36"], round(36 * 10 / 54, 1))
+        self.assertEqual(t.loc["Top 10 D", "HIT_%"], 0)
+        self.assertEqual(t.loc["Bottom 10 D", "HIT_%"], 100)      # one Over, one push (not counted)
+        self.assertEqual(t.loc["All games", "GAMES"], 5)
+        self.assertTrue(app.tier_splits([], pos, 7.5).empty)
+        self.assertEqual(list(app.tier_band(pd.Series([1.0, 25.0, None]), 30)), ["Top 10 D", "Bottom 10 D", ""])
