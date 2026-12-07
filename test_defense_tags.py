@@ -42,5 +42,13 @@ class TestDefenseTags(unittest.TestCase):
         self.assertIn("DEF_RANK", sn.normalize(pd.DataFrame([row])).columns)
 
 
+    def test_ranks_for_past_opponents(self):
+        board = [{"TEAM": "NYK", "RANK": 3}, {"TEAM": "PHI", "RANK": 28}]
+        r = dt.ranks_for(pd.Series(["NYK", "phi", "BOS"]), board, 30)
+        self.assertEqual(list(r[:2]), [28, 3])
+        self.assertTrue(pd.isna(r.iloc[2]))
+        self.assertTrue(dt.ranks_for(pd.Series(["NYK"]), None, 30).isna().all())
+
+
 if __name__ == "__main__":
     unittest.main()
