@@ -103,6 +103,23 @@ class TestChecks(unittest.TestCase):
             self.assertFalse(c.passed)
             self.assertFalse(c.verified)
 
+    def test_injury_is_directional(self):
+        out = {"checked": True, "feed_ok": True, "self_status": "", "listed": [{"name": "Star", "status": "OUT", "p_out": 1.0, "mpg": 34.0}]}
+        boost = {**out, "effect_pct": 0.15}
+        self.assertTrue(sp.check_injury(boost, 10.0, "Over").passed)
+        self.assertFalse(sp.check_injury(boost, 10.0, "Under").passed)
+        cut = {**CLEAN_INJ, "effect_pct": -0.08}                                          # a teammate returning
+        self.assertFalse(sp.check_injury(cut, 10.0, "Over").passed)
+        self.assertTrue(sp.check_injury(cut, 10.0, "Under").passed)
+        small = {**out, "effect_pct": 0.01}                                               # out, but barely touches this player
+        self.assertTrue(sp.check_injury(small, 10.0, "Under").passed)
+        unsure = {**out, "listed": [{"name": "Maybe", "status": "Questionable", "p_out": 0.5, "mpg": 30.0}], "effect_pct": 0.10}
+        self.assertFalse(sp.check_injury(unsure, 10.0, "Over").passed)
+        self.assertIn("Uncertain", sp.check_injury(unsure, 10.0, "Under").detail)
+        self.assertFalse(sp.check_injury({**CLEAN_INJ, "self_status": "Probable"}, 10.0, "Over").passed)
+        self.assertFalse(sp.check_injury(boost, 10.0).passed)                            # no side: the old rule
+
+
     def test_game_script(self):
         self.assertTrue(sp.check_game_script(9.5).passed)
         self.assertTrue(sp.check_game_script(-9.5).passed)
@@ -170,10 +187,11 @@ class TestTagging(unittest.TestCase):
         self.assertIsNone(sp.opponent_for("Portland Trail Blazers", ["Portland Trail Blazers", "Portland Trail Blazers"]))  # ambiguous
 
     def test_tag_text(self):
-        self.assertEqual(sp.tag_text(self.six(6)), "🔥 SHARP 6/6 · Over")
-        self.assertEqual(sp.tag_text(self.six(5, "Under")), "⚡ LEAN 5/6 · Under")
-        self.assertEqual(sp.tag_text(self.six(4)), "4/6")
-        self.assertEqual(sp.tag_text(self.six(0)), "0/6")
+        self.assertEqual(sp.tag_text(self.six(6)), "🔥 SHARP OVER 6/6")
+        self.assertEqual(sp.tag_text(self.six(5, "Under")), "⚡ LEAN UNDER 5/6")
+        self.assertEqual(sp.tag_text(self.six(4)), "4/6 Over")
+        self.assertEqual(sp.tag_text(self.six(3, "Under")), "3/6 Under")
+        self.assertEqual(sp.tag_text(self.six(0)), "0/6 Over")
         self.assertEqual(sp.tag_text(None), "—")
 
     def board(self):
@@ -184,7 +202,7 @@ class TestTagging(unittest.TestCase):
         six = {"A": self.six(4), "B": self.six(6), "C": None, "D": self.six(5, "Under"), "E": self.six(4)}
         out = sp.add_six_point_column(self.board(), six)
         self.assertEqual(out["Player"].tolist(), ["B", "D", "A", "E", "C"])     # 6, 5, 4, 4 (stable), unscored last
-        self.assertEqual(out[sp.TAG_COL].tolist(), ["🔥 SHARP 6/6 · Over", "⚡ LEAN 5/6 · Under", "4/6", "4/6", "—"])
+        self.assertEqual(out[sp.TAG_COL].tolist(), ["🔥 SHARP OVER 6/6", "⚡ LEAN UNDER 5/6", "4/6 Over", "4/6 Over", "—"])
         self.assertEqual(out.index.tolist(), [0, 1, 2, 3, 4])
         self.assertEqual(self.board().columns.tolist(), ["Player", "Line", "Over", "Under"])   # input untouched
 
@@ -196,9 +214,31 @@ class TestTagging(unittest.TestCase):
     def test_row_styling(self):
         out = sp.add_six_point_column(self.board(), {"A": self.six(6), "B": self.six(5), "C": self.six(3)})
         html = sp.style_tags(out).to_html()
-        self.assertIn("#166534", html)       # SHARP row
-        self.assertIn("#a16207", html)       # LEAN row
-        self.assertEqual(html.count("#166534") > 0 and html.count("#a16207") > 0, True)
+        self.assertIn(__import__("six_point_core").ROW_COLORS[("SHARP", "OVER")], html)       # SHARP row
+        self.assertIn(__import__("six_point_core").ROW_COLORS[("LEAN", "OVER")], html)       # LEAN row
+        self.assertEqual(html.count(__import__("six_point_core").ROW_COLORS[("SHARP", "OVER")]) > 0 and html.count(__import__("six_point_core").ROW_COLORS[("LEAN", "OVER")]) > 0, True)
+
+
+class TestSideIsAlwaysNamed(unittest.TestCase):
+    def six(self, score_, side):
+        return {"best": side, side: {"side": side, "score": score_, "tier": sp.tier_for(score_), "checks": []}}
+
+    def test_every_scored_tag_names_its_side(self):
+        for score_, side, want in ((6, "Under", "🔥 SHARP UNDER 6/6"), (5, "Over", "⚡ LEAN OVER 5/6"), (4, "Under", "4/6 Under")):
+            self.assertEqual(sp.tag_text(self.six(score_, side)), want)
+
+    def test_over_and_under_rows_get_different_colors(self):
+        board = pd.DataFrame({"Player": list("ABCDE"), "Line": [10.5] * 5})
+        six = {"A": self.six(6, "Over"), "B": self.six(6, "Under"), "C": self.six(5, "Over"), "D": self.six(5, "Under"), "E": self.six(3, "Under")}
+        html = sp.style_tags(sp.add_six_point_column(board, six)).to_html()
+        for color in (__import__("six_point_core").ROW_COLORS[("SHARP", "OVER")], __import__("six_point_core").ROW_COLORS[("SHARP", "UNDER")], __import__("six_point_core").ROW_COLORS[("LEAN", "OVER")], __import__("six_point_core").ROW_COLORS[("LEAN", "UNDER")]):   # SHARP over/under, LEAN over/under
+            self.assertEqual(html.count(color) > 0, True, color)
+        self.assertEqual(html.count(__import__("six_point_core").ROW_COLORS[("SHARP", "OVER")]) + html.count(__import__("six_point_core").ROW_COLORS[("SHARP", "UNDER")]) + html.count(__import__("six_point_core").ROW_COLORS[("LEAN", "OVER")]) + html.count(__import__("six_point_core").ROW_COLORS[("LEAN", "UNDER")]) > 0, True)
+
+    def test_legend_explains_the_colors(self):
+        import six_point_core as core
+        self.assertIn("names the side", core.LEGEND)
+        self.assertIn("Under", core.LEGEND)
 
 
 if __name__ == "__main__":
