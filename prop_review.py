@@ -383,7 +383,7 @@ def render_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAME_DAT
 # ====================================================================================================
 
 BREAK_EVEN = 100.0 * 110.0 / 210.0
-FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Matchup: Over vs bottom-10 defense", "Matchup: Under vs top-5 defense", "Matchup ✅ fits the side", "Matchup ⚠️ against the side", "Verdict BET/STRONG + matchup ✅", "Verdict BET/STRONG + matchup ⚠️", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
+FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Matchup: Over vs bottom-10 defense", "Matchup: Under vs top-5 defense", "Matchup ✅ fits the side", "Matchup ⚠️ against the side", "Verdict BET/STRONG + matchup ✅", "Verdict BET/STRONG + matchup ⚠️", "📊 Consensus agrees (3+ books)", "📊 Consensus disagrees (3+ books)", "📊 Consensus + Pinnacle both agree, minus odds", "Verdict BET/STRONG + consensus agrees", "Verdict BET/STRONG + consensus disagrees", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
 
 
 def _regrade(p: pd.DataFrame, side: pd.Series, price: Any) -> pd.DataFrame:
@@ -463,6 +463,11 @@ PLUS_VALUE = "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)"
 PLUS_VALUE_EV = 1.0           # % value at DraftKings' price if Pinnacle's no-vig chance is right
 
 
+CONSENSUS_FILTERS = ("📊 Consensus agrees (3+ books)", "📊 Consensus disagrees (3+ books)", "📊 Consensus + Pinnacle both agree, minus odds",
+                     "Verdict BET/STRONG + consensus agrees", "Verdict BET/STRONG + consensus disagrees")
+CONSENSUS_MIN_BOOKS = 3
+
+
 TRACKER = {"⭐ Tracker: every STRONG, bet when first shown": "all", "⭐ Tracker: stayed STRONG all day": "Stayed",
            "⭐ Tracker: dropped out of STRONG": "Dropped out", "⭐ Tracker: STRONG on one scan only": "One scan"}
 
@@ -505,6 +510,21 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
                 "Matchup ✅ fits the side": f.eq("✅"), "Matchup ⚠️ against the side": f.eq("⚠️"),
                 "Verdict BET/STRONG + matchup ✅": f.eq("✅"), "Verdict BET/STRONG + matchup ⚠️": f.eq("⚠️")}[how]
         return base[keep.reindex(base.index, fill_value=False)]
+    if how in CONSENSUS_FILTERS:
+        if not {"CONS_P_OVER", "CONS_N", "SHOWN_SIDE", "OVER_ODDS", "UNDER_ODDS"} <= set(d.columns):
+            return d.iloc[0:0]
+        import consensus
+        c = consensus.side_columns(d, d["SHOWN_SIDE"].astype(str))
+        enough = pd.to_numeric(d["CONS_N"], errors="coerce").fillna(0) >= CONSENSUS_MIN_BOOKS
+        agree, disagree = enough & c["CONS_FLAG"].eq("Agrees"), enough & c["CONS_FLAG"].eq("Disagrees")
+        if how.startswith("Verdict"):
+            base = _filter_picks(d, "Verdict: BET picks (current rule)")
+            keep = disagree if how.endswith("disagrees") else agree
+            return base[keep.reindex(base.index, fill_value=False)]
+        if how.startswith("📊 Consensus + Pinnacle"):
+            pin = d["PIN_FLAG"].fillna("").astype(str).eq("Agrees") if "PIN_FLAG" in d.columns else pd.Series(False, index=d.index)
+            return d[agree & pin & (_shown_odds(d) < 0)]
+        return d[disagree if "disagrees" in how else agree]
     if how == "Rookies (no last season)":
         return d[d["ROOKIE"].fillna("").astype(str).eq("Y")] if "ROOKIE" in d.columns else d.iloc[0:0]
     if how == "Plus-money picks":
@@ -717,6 +737,16 @@ def render_daily(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: s
                        "Verdict BET/STRONG + matchup ✅": "Today's BET / STRONG rule picks whose matchup fits. Compare with the ⚠️ version: if ✅ clearly "
                                                          "beats ⚠️ over 100+ picks, the matchup becomes part of the verdict. " + "Uses the defense rank saved with each snapshot (1 = toughest, vs this position for this stat), so only props evaluated after the matchup-tag update count. ",
                        "Verdict BET/STRONG + matchup ⚠️": "Today's BET / STRONG rule picks whose matchup works against them. " + "Uses the defense rank saved with each snapshot (1 = toughest, vs this position for this stat), so only props evaluated after the matchup-tag update count. ",
+                       "📊 Consensus agrees (3+ books)": "Props where 3+ books besides DraftKings (Pinnacle counted double) rate the shown side "
+                                                         "1+ point more likely than DraftKings does, at DraftKings' line. Tracking only: if this beats "
+                                                         "'Pinnacle agrees' over 200+ graded picks, the consensus replaces Pinnacle alone in the verdict.",
+                       "📊 Consensus disagrees (3+ books)": "Props where 3+ books rate the shown side 1+ point LESS likely than DraftKings. If these lose, "
+                                                            "a consensus 'disagrees' becomes a reason to pass.",
+                       "📊 Consensus + Pinnacle both agree, minus odds": "Both the multi-book consensus and Pinnacle alone agree with the shown side, "
+                                                                         "at minus odds: the strictest market check.",
+                       "Verdict BET/STRONG + consensus agrees": "Today's BET / STRONG rule picks that the multi-book consensus also backs.",
+                       "Verdict BET/STRONG + consensus disagrees": "Today's BET / STRONG rule picks that the multi-book consensus rates less likely than "
+                                                                   "DraftKings: if these lose, the consensus becomes a veto.",
                        PLUS_VALUE: "Tracking only, not a bet yet. Sides at +100 or longer where DraftKings' price is worth 1%+ if Pinnacle's "
                                    "no-vig chance is right (PIN_EV). Plus money overall lost about 15% in NBA; this small slice was positive "
                                    "(13 NBA and 16 NFL picks through Dec 3). Judge it after 100+ graded picks: positive ROI then = make it a verdict.",
