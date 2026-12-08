@@ -106,38 +106,9 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-st.markdown(
-    """
-    <style>
-    .stApp { background-color: #ffffff !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-    [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"] { display: none !important; }
-    .vision-card, [data-testid="stVerticalBlockBorderWrapper"], [data-testid="stExpander"], .vision-header {
-        background: #b9e6ff !important; border: 2px solid #7dd3fc !important; border-radius: 16px !important; box-shadow: 0 4px 14px rgba(0, 117, 255, 0.08) !important;
-    }
-    .vision-card { padding: 20px !important; margin-bottom: 20px !important; }
-    [data-testid="stExpander"] summary, [data-testid="stExpander"] summary * { color: #0f172a !important; font-weight: 800 !important; font-size: 16px !important; }
-    .vision-title { color: #0369a1 !important; font-size: 26px; font-weight: 900; margin: 0; }
-    .vision-sub { color: #0f172a !important; font-size: 13px; font-weight: 600; margin-top: 4px; }
-    [data-testid="stMetric"], .metric-box {
-        background: #b9e6ff !important; border: 2px solid #7dd3fc !important; border-radius: 12px !important; padding: 14px 18px !important; text-align: center;
-    }
-    [data-testid="stMetricValue"], .metric-value { color: #0369a1 !important; font-size: 24px !important; font-weight: 900 !important; }
-    [data-testid="stMetricLabel"], .metric-label { color: #0f172a !important; font-size: 11px !important; font-weight: 800 !important; text-transform: uppercase !important; letter-spacing: 0.5px !important; }
-    .metric-value-green { color: #15803d !important; font-size: 24px !important; font-weight: 900 !important; }
-    label, p, span, div[data-testid="stMarkdownContainer"] p { color: #0f172a !important; font-weight: 700 !important; }
-    .stTextInput input, .stNumberInput input, .stSelectbox div[data-baseweb="select"] {
-        background-color: #ffffff !important; color: #0f172a !important; border-radius: 10px !important; border: 2px solid #0284c7 !important; font-weight: 700 !important;
-    }
-    div[data-baseweb="select"] * { color: #0f172a !important; }
-    .stButton>button, [data-testid="stFormSubmitButton"]>button {
-        background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%) !important; color: #ffffff !important; font-weight: 900 !important; border-radius: 10px !important; border: None !important; padding: 12px 20px !important; width: 100% !important;
-    }
-    .stButton>button *, [data-testid="stFormSubmitButton"]>button * { color: #ffffff !important; font-weight: 900 !important; }
-    [data-testid="stDataFrame"] { background-color: #ffffff !important; border: 2px solid #7dd3fc !important; border-radius: 10px !important; }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+import theme
+
+theme.apply(st)          # clean rust + cobalt look (theme.py; same colors in .streamlit/config.toml)
 
 STATS = ["Points", "Rebounds", "Assists", "3-Pointers Made", "Pts + Reb + Ast", "Pts + Ast", "Pts + Reb", "Reb + Ast", "Steals", "Blocks"]
 STAT_COL: Dict[str, str] = {
@@ -2244,7 +2215,7 @@ def summarize_log(log: pd.DataFrame) -> Tuple[Dict[str, float], pd.DataFrame, pd
 # UI
 # --------------------------------------------------------------------------------------
 def _metric(col: Any, label: str, value: str, tone: str = "neutral") -> None:
-    color = {"neutral": "#0369a1", "good": "#15803d", "bad": "#b91c1c"}[tone]
+    color = {"neutral": "#1D4ED8", "good": "#15803d", "bad": "#b91c1c"}[tone]
     col.markdown(
         f'<div class="metric-box"><div class="metric-label">{label}</div>'
         f'<div class="metric-value" style="color:{color} !important;">{value}</div></div>',
@@ -2695,7 +2666,7 @@ def render_bet_log() -> None:
     graded = ss["bet_log"][ss["bet_log"]["RESULT"].isin(["Win", "Loss", "Push"])].sort_values("TS")
     if len(graded) >= 2:
         fig = go.Figure(go.Scatter(x=list(range(1, len(graded) + 1)), y=graded["PROFIT"].cumsum(), mode="lines+markers",
-                                   line=dict(color="#0369a1", width=3)))
+                                   line=dict(color="#1D4ED8", width=3)))
         fig.update_layout(paper_bgcolor="#ffffff", plot_bgcolor="#ffffff", font=dict(color="#0f172a"), height=300,
                           margin=dict(l=20, r=20, t=30, b=40), title="Cumulative units",
                           xaxis=dict(title="Graded bet #", gridcolor="#e2e8f0"), yaxis=dict(gridcolor="#e2e8f0"))
