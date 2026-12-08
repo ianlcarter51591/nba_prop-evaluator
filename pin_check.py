@@ -73,12 +73,13 @@ def novig_over(over: Any, under: Any) -> float:
 
 
 def split(board: pd.DataFrame, book_col: str) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """(DraftKings rows, Pinnacle rows) of a raw prop board. Without a book column everything is treated as DraftKings."""
+    """(DraftKings rows, Pinnacle rows) of a raw prop board; any other book is left out (consensus.py uses them). Without a book
+    column everything is treated as DraftKings."""
     if board is None or board.empty or book_col not in board.columns:
         return board, pd.DataFrame(columns=[] if board is None else board.columns)
     b = board[book_col].astype(str).str.lower()
     pin = board[b.str.contains("pinnacle")].reset_index(drop=True)
-    dk = board[~b.str.contains("pinnacle")].reset_index(drop=True)
+    dk = board[b.str.contains("draftkings") | (b.str.strip() == "") | (b == "nan")].reset_index(drop=True)   # other books feed the consensus
     return dk, pin
 
 
