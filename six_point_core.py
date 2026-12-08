@@ -249,13 +249,15 @@ def add_six_point_column(summary: pd.DataFrame, six_by_player: Mapping[str, Any]
     return out.assign(_rank=rank).sort_values("_rank", ascending=False, kind="stable").drop(columns="_rank").reset_index(drop=True)
 
 
-# Row colors: Over = green (SHARP) / gold (LEAN); Under = navy (SHARP) / purple (LEAN). White text on all of them.
+# Row colors (background, text): Over = gold (SHARP 6/6) / green (LEAN 5/6); Under = red (SHARP 6/6) / yellow (LEAN 5/6).
+# Light fills (gold, yellow) take dark text, dark fills (green, red) white text: every pair passes 4.5:1.
 ROW_COLORS: Dict[Tuple[str, str], str] = {
-    ("SHARP", "OVER"): "#166534", ("LEAN", "OVER"): "#a16207",
-    ("SHARP", "UNDER"): "#1e3a8a", ("LEAN", "UNDER"): "#6b21a8",
+    ("SHARP", "OVER"): "#f2c14e", ("LEAN", "OVER"): "#15803d",
+    ("SHARP", "UNDER"): "#b91c1c", ("LEAN", "UNDER"): "#fde68a",
 }
+ROW_TEXT: Dict[str, str] = {"#f2c14e": "#1c1917", "#15803d": "#ffffff", "#b91c1c": "#ffffff", "#fde68a": "#1c1917"}
 LEGEND = ("🔥 SHARP = 6/6 criteria · ⚡ LEAN = 5/6 · the tag names the side the criteria support "
-          "(green/gold rows = Over, navy/purple rows = Under) · other rows show their best side's score · — = couldn't be scored")
+          "(Over: gold = 6/6, green = 5/6 · Under: red = 6/6, yellow = 5/6) · other rows show their best side's score · — = couldn't be scored")
 
 
 def style_tags(df: pd.DataFrame) -> "pd.io.formats.style.Styler":
@@ -265,7 +267,7 @@ def style_tags(df: pd.DataFrame) -> "pd.io.formats.style.Styler":
         tier = "SHARP" if tag.startswith("🔥") else "LEAN" if tag.startswith("⚡") else ""
         side = "UNDER" if " UNDER " in tag else "OVER" if " OVER " in tag else ""
         color = ROW_COLORS.get((tier, side))
-        return [f"background-color:{color};color:#ffffff;font-weight:700" if color else ""] * len(row)
+        return [f"background-color:{color};color:{ROW_TEXT.get(color, '#ffffff')};font-weight:700" if color else ""] * len(row)
 
     def fmt(v: Any) -> Any:
         """Short numbers on screen (24.5, not 24.500000); text and blanks unchanged."""
