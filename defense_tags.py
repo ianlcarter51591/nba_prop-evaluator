@@ -81,6 +81,29 @@ def tags(side: pd.Series, rank: pd.Series, n_teams: pd.Series, stat: pd.Series) 
     return pd.Series(np.where(tr != "", label.str.strip(), ""), index=side.index, dtype=object)
 
 
+def pick_side(d: pd.DataFrame) -> pd.Series:
+    """The side actually picked for a snapshot row: PLACED_SIDE, else TRK_SIDE (STRONG tracker), else BP_SIDE (Best Picks),
+    else SHOWN_SIDE (six-point). Blank strings count as missing."""
+    out = pd.Series("", index=d.index, dtype=object)
+    for c in ("SHOWN_SIDE", "BP_SIDE", "TRK_SIDE", "PLACED_SIDE"):            # later columns win
+        if c in d.columns:
+            v = d[c].fillna("").astype(str).str.strip()
+            out = out.where(v == "", v)
+    return out
+
+
+def retag(d: pd.DataFrame) -> pd.DataFrame:
+    """Re-derives the ✅ / ⚠️ prefix of DEF_TAG from DEF_RANK (1 = toughest) / DEF_N and the picked side, so the saved tag
+    matches the side that was bet or tracked rather than the six-point side the row was first written with."""
+    if not {"DEF_TAG", "DEF_RANK", "DEF_N"} <= set(d.columns) or d.empty:
+        return d
+    tag = d["DEF_TAG"].fillna("").astype(str)
+    body = tag.str.replace(r"^\s*(✅|⚠️)\s*", "", regex=True)
+    mark = fit(pick_side(d), d["DEF_RANK"], d["DEF_N"])
+    new = np.where(body == "", "", np.where(mark == "", body, mark + " " + body))
+    return d.assign(DEF_TAG=pd.Series(new, index=d.index, dtype=object))
+
+
 def tag_one(side: str, rank: Any, n_teams: Any, stat: str) -> str:
     """Scalar tags()."""
     return str(tags(pd.Series([side]), pd.Series([rank]), pd.Series([n_teams]), pd.Series([stat])).iloc[0])
