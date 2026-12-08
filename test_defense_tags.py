@@ -1,6 +1,7 @@
 """defense_tags: ranks shown with 1 = toughest, tiers, matchup fit and tags."""
 import unittest
 
+import numpy as np
 import pandas as pd
 
 import defense_tags as dt
@@ -52,3 +53,30 @@ class TestDefenseTags(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRetagFollowsPickedSide(unittest.TestCase):
+    """DEF_TAG's ✅ / ⚠️ is judged against the side actually picked, not the six-point side the row was written with."""
+
+    def test_retag(self):
+        d = pd.DataFrame({
+            "SHOWN_SIDE": ["Over", "Over", "Under", "Over", "Over"],
+            "BP_SIDE":    ["Under", "", "", "", "Over"],
+            "TRK_SIDE":   ["Under", "", "", "", ""],
+            "PLACED_SIDE": ["", "", "Over", "", ""],
+            "DEF_RANK": [27.0, 27.0, 3.0, 15.0, np.nan],
+            "DEF_N": [30.0, 30.0, 30.0, 30.0, np.nan],
+            "DEF_TAG": ["✅ 🎯 Bottom 5 D vs PRA", "✅ 🎯 Bottom 5 D vs PRA", "✅ 🛡️ Top 5 D vs REB", "", ""]})
+        out = dt.retag(d)["DEF_TAG"].tolist()
+        self.assertEqual(out[0], "⚠️ 🎯 Bottom 5 D vs PRA")     # tracked Under vs a bottom-5 D: against
+        self.assertEqual(out[1], "✅ 🎯 Bottom 5 D vs PRA")     # only the shown side: unchanged
+        self.assertEqual(out[2], "⚠️ 🛡️ Top 5 D vs REB")        # placed Over beats the shown Under
+        self.assertEqual(out[3:], ["", ""])
+
+    def test_snapshot_load_fixes_old_rows(self):
+        import snapshots
+        row = {c: "" for c in snapshots.COLS}
+        row.update({"PLAYER": "Yaxel Lendeborg", "STAT": "Pts + Reb + Ast", "SHOWN_SIDE": "Over", "TRK_SIDE": "Under",
+                    "DEF_RANK": 27, "DEF_N": 30, "DEF_TAG": "✅ 🎯 Bottom 5 D vs Pts + Reb + Ast"})
+        d = snapshots.normalize(pd.DataFrame([row]))
+        self.assertTrue(d["DEF_TAG"].iloc[0].startswith("⚠️"))
