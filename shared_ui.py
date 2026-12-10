@@ -117,9 +117,28 @@ def render_tracked_place_bet(st: Any, snaps: Optional[pd.DataFrame], save: Any, 
                 if st.button("Undo placed", key=f"unplace_{sid}_{side}"):
                     _apply_snapshots(st, save, fv.unmark_placed(snaps, sid))
                     st.rerun()
+            elif (pend := st.session_state.get("place_pending") or {}).get("sid") == sid and pend.get("side") == side:
+                st.warning("**This bet breaks your rules:**\n" + "\n".join(f"- {w}" for w in pend["reasons"]))
+                a, b = st.columns(2)
+                if a.button("Place anyway", key=f"place_anyway_{sid}_{side}"):
+                    import bet_rules
+                    _apply_snapshots(st, save, fv.mark_placed(snaps, sid, side, price, "Solo", _now_text(), bet_rules.summary(pend["reasons"])))
+                    st.session_state.pop("place_pending", None)
+                    st.rerun()
+                if b.button("Cancel", key=f"place_cancel_{sid}_{side}"):
+                    st.session_state.pop("place_pending", None)
+                    st.rerun()
             elif st.button(f"🎯 Place Bet: {side} {line:g} {stat}{ptxt}", key=f"place_{sid}_{side}", type="primary" if side == best_side else "secondary",
                            use_container_width=True):
-                _apply_snapshots(st, save, fv.mark_placed(snaps, sid, side, price, "Solo", _now_text()))
+                try:
+                    import bet_rules
+                    reasons = bet_rules.check(snaps, sid, side, price, _now_text()[:10])
+                except ImportError:
+                    bet_rules, reasons = None, []
+                if reasons:
+                    st.session_state["place_pending"] = {"sid": sid, "side": side, "reasons": reasons}
+                else:
+                    _apply_snapshots(st, save, fv.mark_placed(snaps, sid, side, price, "Solo", _now_text(), "OK" if bet_rules else ""))
                 st.rerun()
             elif not url:
                 st.caption(f"{side}: no DraftKings link saved; the button still records the bet if you place it yourself.")
