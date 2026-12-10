@@ -26,7 +26,7 @@ MIN_MISS_PCT = 0.25                 # minutes off by 25%+ of the projection coun
 KEY_COLS: List[str] = ["PLAYER", "STAT", "LINE", "GAME_DATE"]
 TEXT_COLS: List[str] = ["SNAP_ID", "TS_ET", "GAME_DATE", "GAME", "PLAYER", "STAT", "OPPONENT", "SOURCE", "SHOWN_SIDE", "EV_SIDE",
                         "TIER_SHOWN", "FAILED_OVER", "FAILED_UNDER", "STATUS", "SHOWN_RESULT", "EV_RESULT", "WHY", "OVER_LINK", "UNDER_LINK", "PIN_FLAG", "FAV", "CLOSE_TS", "PLACED_KIND", "PLACED_SIDE", "PLACED_TS", "BP_SIDE", "BP_BOTH", "BP_SHARP", "BP_PIN", "BP_GAPSIDE", "ROOKIE",
-                        "TRK_VERDICT", "TRK_FIRST_TS", "TRK_SIDE", "TRK_LAST_TOP", "TRK_STATE", "DEF_TAG", "CONS_FLAG", "INJ_TEAM", "INJ_BASE", "INJ_NEW"]
+                        "TRK_VERDICT", "TRK_FIRST_TS", "TRK_SIDE", "TRK_LAST_TOP", "TRK_STATE", "DEF_TAG", "CONS_FLAG", "INJ_TEAM", "INJ_BASE", "INJ_NEW", "PLACED_RULES"]
 NUM_COLS: List[str] = ["SEASON", "WEEK", "LINE", "OVER_ODDS", "UNDER_ODDS", "MU", "PROJ_MEAN", "PROJ_MIN", "RAW_AVG", "OPP_MULT", "VEGAS_TOTAL", "MIN_EXTRA",
                        "P_OVER", "P_UNDER", "PM_OVER", "PM_UNDER", "SIX_OVER", "SIX_UNDER", "ACTUAL", "ACTUAL_MIN", "STAT_ERR", "MIN_ERR", "MIN_ERR_PCT", "PIN_LINE", "PIN_P_SIDE", "DK_P_SIDE", "PIN_EV",
                        "CLOSE_LINE", "CLOSE_OVER", "CLOSE_UNDER", "CLOSE_MIN", "PLACED_ODDS", "BP_RANK", "BP_EV",
@@ -120,7 +120,7 @@ def _row_key(d: pd.DataFrame) -> pd.Series:
             + "|" + pd.Series(day, index=d.index))
 
 
-PLACED_COLS = ["PLACED_KIND", "PLACED_SIDE", "PLACED_ODDS", "PLACED_TS"]
+PLACED_COLS = ["PLACED_KIND", "PLACED_SIDE", "PLACED_ODDS", "PLACED_TS", "PLACED_RULES"]
 BP_COLS = ["BP_SIDE", "BP_RANK", "BP_BOTH", "BP_SHARP", "BP_EV", "BP_PIN", "BP_GAPSIDE"]
 TRK_COLS = ["TRK_VERDICT", "TRK_FIRST_TS", "TRK_SIDE", "TRK_LAST_TOP", "TRK_STATE", "TRK_SCANS", "TRK_TOP_SCANS", "TRK_LINE", "TRK_ODDS"]
 
