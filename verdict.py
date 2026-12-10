@@ -12,8 +12,8 @@ Plus money lost 22%; Pinnacle "Disagrees" lost 10%, "Flat" 12%; agrees gaps over
     FADE        the evidence says this kind of pick loses: Pinnacle disagrees or is flat, plus money, or a gap over RULE_GAP.
                 Fade = don't bet it. It does NOT mean bet the other side (that loses to the juice too).
     PASS        not enough to judge: no Pinnacle price for this prop
-NFL (1,046 graded props, Nov 19-27): Pinnacle agrees won 59% (+8%) and big gaps did not lose, so the NFL rule has no gap cap;
-receiving-yards Overs always fade (-20%). See RULES.
+    LEAN        NFL only: Pinnacle agrees at minus odds, but the rule hasn't held there yet (won one week, lost the next).
+NFL: only "Pinnacle disagrees" fades (it lost both weeks); everything else is LEAN or PASS until a pattern holds. See RULES.
 """
 from __future__ import annotations
 
@@ -23,17 +23,19 @@ import numpy as np
 import pandas as pd
 
 RULE_GAP = 2.5
-BET, STRONG, FADE, PASS = "✅ BET", "⭐ STRONG BET", "🚫 FADE", "⏸️ PASS"
+BET, STRONG, FADE, PASS, LEAN = "✅ BET", "⭐ STRONG BET", "🚫 FADE", "⏸️ PASS", "🟡 LEAN"
 # Per-sport rule. NBA: agrees gaps over 2.5 lost money. NFL (1,046 graded props, Nov 19-27): big agrees gaps did NOT lose
 # (+7% to +17%), so no cap; receiving-yards Overs lost 20% (148 picks), even with Pinnacle agreeing (-12%), so they always fade.
 RULES: Dict[str, Dict[str, Any]] = {
     # NBA model edge (model % - DraftKings no-vig %, points) inside the rule (Nov 19-28): 5-15 pts won 72% (+28%) in both halves
     # and on every stat; over 15 lost (the model is usually missing news); 5 or less was mixed.
-    "NBA": {"gap": RULE_GAP, "fade": {}, "evidence": "won 62% (+10%) in your graded NBA props", "edge_band": (5.0, 15.0)},
-    "NFL": {"gap": None, "fade": {("RECEIVING YARDS", "Over"): "Receiving-yards Overs lost 20% in your graded NFL props (148 picks), "
-                                                               "even when Pinnacle agreed (-12%)."},
-            "evidence": "won 59% (+8%) in your graded NFL props (mostly one strong Thanksgiving slate: still being proven)",
-            "edge_band": None},           # NFL edges didn't follow the NBA pattern (big edges did best, but noisily): no tiers yet
+    "NBA": {"gap": RULE_GAP, "fade": {}, "evidence": "won 62% (+10%) in your graded NBA props", "edge_band": (5.0, 15.0),
+            "fade_plus": True, "fade_flat": True, "lean_only": False},
+    # NFL (Nov 30 update): the agrees rule won 62% on Nov 19-27 but lost 20% on Nov 29-30 (172 picks); receiving-yards Overs and
+    # Pinnacle Flat flipped too, and plus money was about break-even both weeks. Only "Pinnacle disagrees" lost both weeks
+    # (-12%, -15%). So NFL agrees picks are LEAN (unproven), never BET, until a pattern holds for several Sundays.
+    "NFL": {"gap": None, "fade": {}, "evidence": "is unproven in NFL (it won one week and lost the next)", "edge_band": None,
+            "fade_plus": False, "fade_flat": False, "lean_only": True},
 }
 SPORT = "NBA"                     # set by each app at startup (verdict.SPORT = "NFL" in the NFL app)
 
@@ -61,7 +63,7 @@ def verdict(side: str, odds: Any, pin_flag: Any, pin_gap: Any, blend_ev: Any = N
     bad = rule["fade"].get((str(stat or "").strip().upper(), str(side)))
     if bad:
         return {"level": FADE, "headline": f"{FADE}: don't bet the {side}", "why": bad}
-    if o is not None and o >= 100:
+    if rule.get("fade_plus", True) and o is not None and o >= 100:
         return {"level": FADE, "headline": f"{FADE}: don't bet the {side}",
                 "why": f"Plus money ({o:+.0f}). The model is overconfident on longshots: plus-money picks won 37% and lost 22% in your graded NBA props."}
     if flag in ("", "No Pinnacle", "nan", "None"):
@@ -72,6 +74,10 @@ def verdict(side: str, odds: Any, pin_flag: Any, pin_gap: Any, blend_ev: Any = N
         return {"level": FADE, "headline": f"{FADE}: don't bet the {side}",
                 "why": "Pinnacle (the sharpest book) rates this side less likely than DraftKings does. These lost 10% in your graded NBA props. "
                        "Don't flip to the other side either: it still has to beat the juice."}
+    if flag == "Flat" and not rule.get("fade_flat", True):
+        return {"level": PASS, "headline": f"{PASS}: no sharp support",
+                "why": "Pinnacle prices it the same as DraftKings, so nothing confirms the model. In NFL these were mixed (lost one week, "
+                       "won the next): no edge either way."}
     if flag == "Flat":
         return {"level": FADE, "headline": f"{FADE}: don't bet the {side}",
                 "why": "Pinnacle prices it the same as DraftKings: no sharp support for the model's side. These lost 12% in your graded NBA props."}
@@ -83,6 +89,10 @@ def verdict(side: str, odds: Any, pin_flag: Any, pin_gap: Any, blend_ev: Any = N
                 "why": f"Pinnacle agrees, but by more than {rule['gap']:g} points. That's usually injury news, a stale line or a rough line "
                        "conversion, and these lost money in your graded NBA props. Check the news; if nothing explains it, skip."}
     g = f" by {abs(gap):.1f} pts" if gap is not None else ""
+    if rule.get("lean_only"):
+        return {"level": LEAN, "headline": f"{LEAN}: {side} at {o:+.0f} (unproven)" if o is not None else f"{LEAN}: {side} (unproven)",
+                "why": f"Pinnacle agrees{g} at minus odds, but in NFL this rule won one week (+12%) and lost the next (-20%), so it's not "
+                       "a proven edge. Bet small or skip; Daily results will show if it starts holding."}
     band = rule.get("edge_band")
     if band is not None and edge is not None:
         lo, hi = band
@@ -119,5 +129,5 @@ def column(side: pd.Series, odds: pd.Series, pin_flag: pd.Series, pin_gap: pd.Se
 
 def render(st: Any, v: Mapping[str, str]) -> None:
     """The verdict box shown above an evaluation."""
-    show = {BET: st.success, STRONG: st.success, FADE: st.error}.get(v["level"], st.warning)
+    show = getattr(st, {BET: "success", STRONG: "success", FADE: "error", LEAN: "info"}.get(v["level"], "warning"))
     show(f"### {v['headline']}\n{v['why']}")
