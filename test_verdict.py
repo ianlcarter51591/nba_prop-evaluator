@@ -34,28 +34,29 @@ class TestVerdict(unittest.TestCase):
         self.assertIn("missing news", far["why"])
         self.assertEqual(v.verdict("Over", -120, "Disagrees", -1.5, None, "Points", model_edge=9.0)["level"], v.FADE)  # rule first
         self.assertEqual(v.verdict("Over", -120, "Agrees", 3.0, None, "Points", model_edge=9.0)["level"], v.FADE)     # gap first
-        self.assertEqual(v.verdict("Under", -110, "Agrees", 1.0, None, "Rushing Yards", "NFL", model_edge=25.0)["level"], v.BET)  # NFL: no tiers
+        self.assertEqual(v.verdict("Under", -110, "Agrees", 1.0, None, "Rushing Yards", "NFL", model_edge=25.0)["level"], v.LEAN)  # NFL: no tiers
         d = pd.DataFrame({"SIDE": ["Over"] * 3, "ODDS": [-110] * 3, "PIN": ["Agrees"] * 3, "GAP": [1.0] * 3, "E": [9.0, 2.0, 20.0]})
         self.assertEqual(list(v.column(d["SIDE"], d["ODDS"], d["PIN"], d["GAP"], pd.Series([None] * 3), model_edge=d["E"], sport="NBA")),
                          [v.STRONG, v.BET, v.PASS])
 
     def test_nfl_rule(self):
-        self.assertEqual(v.verdict("Under", -115, "Agrees", 4.2, None, "Rushing Yards", "NFL")["level"], v.BET)     # no gap cap in NFL
-        self.assertIn("news", v.verdict("Under", -115, "Agrees", 4.2, None, "Rushing Yards", "NFL")["why"])
-        self.assertEqual(v.verdict("Under", -115, "Agrees", 4.2, None, "Rebounds", "NBA")["level"], v.FADE)        # NBA keeps it
-        rec = v.verdict("Over", -110, "Agrees", 1.0, 3.0, "Receiving Yards", "NFL")
-        self.assertEqual(rec["level"], v.FADE)                                                                     # rec-yard Overs fade
-        self.assertIn("20%", rec["why"])
-        self.assertEqual(v.verdict("Under", -110, "Agrees", 1.0, None, "RECEIVING YARDS", "NFL")["level"], v.BET)
-        self.assertEqual(v.verdict("Yes", 180, "Agrees", 1.0, None, "Anytime Touchdown Scorer", "NFL")["level"], v.FADE)
+        nfl = lambda *a, **k: v.verdict(*a, sport="NFL", **k)
+        lean = nfl("Under", -115, "Agrees", 4.2, None, "Rushing Yards")
+        self.assertEqual(lean["level"], v.LEAN)                                          # agrees = LEAN, never BET, in NFL
+        self.assertIn("unproven", lean["headline"])
+        self.assertEqual(nfl("Over", -110, "Agrees", 1.0, 3.0, "Receiving Yards", model_edge=9.0)["level"], v.LEAN)   # fade removed
+        self.assertEqual(nfl("Over", 140, "Agrees", 1.0, None, "Receptions")["level"], v.LEAN)                       # plus money not faded
+        self.assertEqual(nfl("Over", -110, "Disagrees", -2.0, None, "Receptions")["level"], v.FADE)                  # lost both weeks
+        self.assertEqual(nfl("Over", -110, "Flat", 0.2, None, "Receptions")["level"], v.PASS)
+        self.assertEqual(nfl("Over", -110, None, None, None, "Receptions")["level"], v.PASS)
+        self.assertEqual(v.verdict("Under", -115, "Agrees", 4.2, None, "Rebounds", "NBA")["level"], v.FADE)          # NBA unchanged
+        self.assertEqual(v.verdict("Over", 140, "Agrees", 1.0, None, "Points", "NBA")["level"], v.FADE)
         self.assertIsNone(v.gap_cap("NFL"))
         self.assertEqual(v.gap_cap("NBA"), 2.5)
-        old = v.SPORT
-        v.SPORT = "NFL"
-        try:
-            self.assertEqual(v.verdict("Over", -110, "Agrees", 1.0, None, "Receiving Yards")["level"], v.FADE)       # app-wide setting
-        finally:
-            v.SPORT = old
+        calls = []
+        st = type("St", (), {nm: (lambda n_: (lambda *a, **k: calls.append(n_)))(nm) for nm in ("success", "error", "warning", "info")})()
+        v.render(st, lean)
+        self.assertEqual(calls[-1], "info")
 
     def test_column_and_render(self):
         import verdict as _vd
