@@ -112,17 +112,18 @@ def star_many(snaps: Optional[pd.DataFrame], rows: pd.DataFrame) -> Any:
     return d, len(ids)
 
 
-def mark_placed(snaps: Optional[pd.DataFrame], snap_id: str, side: str, odds: Any, kind: str = "Solo", ts: str = "") -> pd.DataFrame:
-    """Record that a bet was placed on `side` of this snapshot at `odds` ('Solo' or 'Parlay leg')."""
+def mark_placed(snaps: Optional[pd.DataFrame], snap_id: str, side: str, odds: Any, kind: str = "Solo", ts: str = "",
+                rules: str = "") -> pd.DataFrame:
+    """Record that a bet was placed on `side` of this snapshot at `odds` ('Solo' or 'Parlay leg'); `rules` = bet_rules.summary()."""
     d = _with_fav(snaps)
-    for c in ("PLACED_KIND", "PLACED_SIDE", "PLACED_TS"):
+    for c in ("PLACED_KIND", "PLACED_SIDE", "PLACED_TS", "PLACED_RULES"):
         if c not in d.columns:
             d[c] = ""
     if "PLACED_ODDS" not in d.columns:
         d["PLACED_ODDS"] = np.nan
     on = d["SNAP_ID"] == snap_id
     price = pd.to_numeric(pd.Series([odds]), errors="coerce").iloc[0]
-    d.loc[on, ["PLACED_KIND", "PLACED_SIDE", "PLACED_TS"]] = [kind, side, ts]
+    d.loc[on, ["PLACED_KIND", "PLACED_SIDE", "PLACED_TS", "PLACED_RULES"]] = [kind, side, ts, rules]
     d.loc[on, "PLACED_ODDS"] = price
     return d
 
