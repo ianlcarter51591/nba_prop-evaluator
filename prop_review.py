@@ -383,7 +383,7 @@ def render_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAME_DAT
 # ====================================================================================================
 
 BREAK_EVEN = 100.0 * 110.0 / 210.0
-FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Matchup: Over vs bottom-10 defense", "Matchup: Under vs top-5 defense", "Matchup ✅ fits the side", "Matchup ⚠️ against the side", "Verdict BET/STRONG + matchup ✅", "Verdict BET/STRONG + matchup ⚠️", "📊 Consensus agrees (3+ books)", "📊 Consensus disagrees (3+ books)", "📊 Consensus + Pinnacle both agree, minus odds", "Verdict BET/STRONG + consensus agrees", "Verdict BET/STRONG + consensus disagrees", "🚑 Teammate newly out since first scan", "🚑 Teammate newly out + Verdict BET/STRONG", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed parlay legs"]
+FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Matchup: Over vs bottom-10 defense", "Matchup: Under vs top-5 defense", "Matchup ✅ fits the side", "Matchup ⚠️ against the side", "Verdict BET/STRONG + matchup ✅", "Verdict BET/STRONG + matchup ⚠️", "📊 Consensus agrees (3+ books)", "📊 Consensus disagrees (3+ books)", "📊 Consensus + Pinnacle both agree, minus odds", "Verdict BET/STRONG + consensus agrees", "Verdict BET/STRONG + consensus disagrees", "🚑 Teammate newly out since first scan", "🚑 Teammate newly out + Verdict BET/STRONG", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed bets: on the board", "Placed bets: off the board", "Placed parlay legs"]
 
 
 def _regrade(p: pd.DataFrame, side: pd.Series, price: Any) -> pd.DataFrame:
@@ -557,6 +557,14 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
         return as_best_picks(d, False)
     if how == "Best Picks ✓ BOTH":
         return as_best_picks(d, True)
+    if how in ("Placed bets: on the board", "Placed bets: off the board"):
+        import bet_rules
+        p = as_placed(d, "Solo")
+        if p.empty:
+            return p
+        raw = d.loc[p.index]                                  # judge the app's side BEFORE the re-grade overwrites SHOWN_SIDE
+        on = bet_rules.on_board(raw, raw["PLACED_SIDE"].astype(str))
+        return p[on] if how.endswith("on the board") else p[~on]
     if how == "Placed bets":
         return as_placed(d, "Solo")
     if how == "Placed parlay legs":
@@ -773,6 +781,10 @@ def render_daily(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: s
                                             "the saved DraftKings price.",
                        "Best Picks ✓ BOTH": "Every ✓ BOTH pick of the last Best Picks scan before the games (still +EV and a top-third matchup), "
                                             "graded on the side it ranked, 1 unit each at the saved price.",
+                       "Placed bets: on the board": "Your solo bets that were an app pick (STRONG / BET, NFL LEAN) on the side the app picked, "
+                                                    "from the verdict saved with the prop (bets placed before the rules check count too).",
+                       "Placed bets: off the board": "Your solo bets that were NOT an app pick, or went against the app's side: PASS, FADE, "
+                                                     "flipped sides, props never in a Best Picks scan. Compare its units with 'on the board'.",
                        "Placed bets": "Your recorded solo bets, graded on the side you bet, 1 unit each at the price you recorded. Pushes are refunds.",
                        "Placed parlay legs": "Each leg of the tickets you recorded, graded on the side you took. Win % only: a leg's result isn't "
                                              "your ticket's profit."}.get(how, "Side the app showed for each prop, 1 unit on each at the DraftKings price saved "
