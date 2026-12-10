@@ -107,6 +107,7 @@ st.set_page_config(
 )
 
 import theme
+import game_news
 
 theme.apply(st)          # clean rust + cobalt look (theme.py; same colors in .streamlit/config.toml)
 
@@ -2223,6 +2224,74 @@ def _metric(col: Any, label: str, value: str, tone: str = "neutral") -> None:
     )
 
 
+def _game_notes() -> Dict[str, "game_news.GameNote"]:
+    """ESPN news/injury notes for today's NBA games ({} on failure so the app still renders)."""
+    try:
+        return game_news.game_notes()
+    except Exception:
+        return {}
+
+
+def _md_safe(text: str) -> str:
+    """Escape characters that break Streamlit markdown links/emphasis."""
+    return text.replace("[", "(").replace("]", ")").replace("*", "").replace("_", " ").replace("$", "\\$")
+
+
+def _game_note_detail(n: "game_news.GameNote") -> None:
+    """Thesis, injury report and key headlines for one game."""
+    meta = " · ".join(x for x in (n.tip_et, ("🔴 LIVE · " + n.detail) if n.state == "in" else "") if x)
+    if meta:
+        st.caption(meta)
+    st.markdown("**Thesis**")
+    st.markdown("\n".join(f"- {_md_safe(t)}" for t in n.thesis) if n.thesis else "- No line or injury news posted yet.")
+    st.markdown("**Injury report** (⭐ = team leader in points, rebounds or assists)")
+    cols = st.columns(2)
+    for col, team in zip(cols, (n.away, n.home)):
+        rows = n.injuries.get(team, [])
+        body = "\n".join(f"- {_md_safe(r.label())}" for r in rows) if rows else "- Nothing listed"
+        col.markdown(f"**{team}**\n\n{body}")
+    st.markdown("**Key news** (coach comments, starters, minutes and status first)")
+    if n.headlines:
+        lines = []
+        for h in n.headlines:
+            tag = f"{h.team}: " if h.team else ""
+            title = f"[{_md_safe(h.title)}]({h.url})" if h.url else _md_safe(h.title)
+            blurb = f" — {_md_safe(h.blurb)}" if h.blurb else ""
+            lines.append(f"- {tag}{title}{blurb}")
+        st.markdown("\n".join(lines))
+    else:
+        st.caption("No recent headlines for this game.")
+
+
+def render_game_notes_panel() -> None:
+    """📰 NBA Game Notes: a card per game (line, stars out, back-to-backs) plus full notes for the chosen game."""
+    with st.expander("📰 NBA Game Notes: injuries, rest and coach news", expanded=False):
+        notes = _game_notes()
+        top = st.columns([4, 1])
+        if top[1].button("🔄 Refresh notes", key="gn_refresh"):
+            game_news.clear()
+            st.rerun()
+        if not notes:
+            top[0].caption("No NBA game notes right now (no games left today, or ESPN didn't answer).")
+            return
+        keys = list(notes)
+        for i in range(0, len(keys), 4):
+            cols = st.columns(4)
+            for col, k in zip(cols, keys[i:i + 4]):
+                n = notes[k]
+                live = n.state == "in"
+                label = f"🔴 LIVE · {n.detail}" if live else n.tip_et
+                value = f"{n.away} {n.away_score} – {n.home_score} {n.home}" if live else f"{n.away} @ {n.home}"
+                _metric(col, label, value, "good" if live else "neutral")
+                if n.short:
+                    col.caption(n.short)
+        pick = st.selectbox("Game notes for", keys, key="gn_game",
+                            format_func=lambda k: f"{notes[k].away} @ {notes[k].home} · {notes[k].tip_et}")
+        _game_note_detail(notes[pick])
+        st.caption("Source: ESPN (free; uses no Odds API credits). Notes refresh every 10 minutes. The thesis is "
+                   "rule-based context: it never changes a verdict, so keep betting the app's side.")
+
+
 def _fmt(x: float, spec: str = ".1f", suffix: str = "") -> str:
     return "—" if x is None or not np.isfinite(x) else f"{x:{spec}}{suffix}"
 
@@ -3649,6 +3718,7 @@ def main() -> None:
         if off:
             st.warning("⚠️ Model settings differ from the recommended ones: " + "; ".join(off) + ".")
             st.button("↩️ Restore recommended settings", key="restore_settings", on_click=restore_settings)
+        render_game_notes_panel()
         with st.expander("📡 Fetch Live DraftKings Lines (The Odds API)", expanded=True):
             if not api_key:
                 st.warning("Please configure `ODDS_API_KEY` in Streamlit Secrets.")
