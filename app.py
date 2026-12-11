@@ -42,7 +42,7 @@ def _startup_problems() -> List[str]:
                        ("prop_review", ("fit_blend", "blend", "render_blend_banner", "render_calibration", "record_close", "compute_clv", "clv_summary", "render_clv", "render_daily", "day_counts", "graded_days")),
                        ("verdict", ("verdict", "column", "render")),
                        ("odds_backtest", ("Sport", "run_batch", "render")),
-                       ("model_backtest", ("evaluate_rows", "with_verdicts", "render")),
+                       ("model_backtest", ("evaluate_rows", "with_verdicts", "render", "compare")),
                        ("live_refresh", ("find_event", "find_row", "movement")),
                        ("shadow_models", ("shrunk_pct", "makes_from_attempts", "summarize", "has_attempts", "has_shots",
                                           "usage_cv", "simulate_points", "compare", "render")),
@@ -631,6 +631,65 @@ def load_team_scoring() -> pd.DataFrame:
     if df["GAMES"].sum() == 0:
         raise ValueError("no completed games found yet")
     return df
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _team_results(tid: str) -> pd.DataFrame:
+    """Completed regular-season games for one team: DATE (ET, ISO), PF, PA (for point-in-time backtests)."""
+    resp = requests.get(TEAM_SCHEDULE_URL.format(tid=tid), params={"seasontype": 2}, headers=ESPN_HEADERS, timeout=12)
+    resp.raise_for_status()
+    rows: List[Dict[str, Any]] = []
+    for ev in resp.json().get("events", []):
+        comp = (ev.get("competitions") or [{}])[0]
+        if ((comp.get("status") or {}).get("type") or {}).get("completed") is False:
+            continue
+        comps = comp.get("competitors", [])
+        cid = lambda c: str(c.get("id") or (c.get("team") or {}).get("id"))
+        mine, other = [c for c in comps if cid(c) == tid], [c for c in comps if cid(c) != tid]
+        d = _to_et_date(str(ev.get("date", "")))
+        if not mine or not other or d is None:
+            continue
+        a, b = _score(mine[0]), _score(other[0])
+        if a is None or b is None or a + b <= 0:
+            continue
+        rows.append({"DATE": d.isoformat(), "PF": float(a), "PA": float(b)})
+    return pd.DataFrame(rows, columns=["DATE", "PF", "PA"])
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def load_team_scoring_asof(as_of: str) -> pd.DataFrame:
+    """load_team_scoring() as it looked on the morning of `as_of`: only games played before that day."""
+    meta = load_team_meta()
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        res = list(ex.map(lambda m: _team_results(m[0]), meta))
+    before = [r[r["DATE"] < str(as_of)] for r in res]
+    df = pd.DataFrame({"TEAM": [m[1] for m in meta], "PF": [float(b["PF"].sum()) for b in before],
+                       "PA": [float(b["PA"].sum()) for b in before], "GAMES": [int(len(b)) for b in before]}).set_index("TEAM")
+    if df["GAMES"].sum() == 0:
+        raise ValueError(f"no completed games before {as_of}")
+    return df
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def load_opp_allowed_asof(as_of: str) -> pd.DataFrame:
+    """load_opp_allowed() as of the morning of `as_of`: league games before that day only (no look-ahead)."""
+    games = load_league_games()
+    return compute_opp_allowed(games[games["DATE"].astype(str) < str(as_of)], list(STAT_COL.values()))
+
+
+def opponent_on(player_name: str, day: str) -> Optional[str]:
+    """Full team name of the player's opponent on `day`, from his game log (the schedule: known before tip), else None."""
+    logs, err = fetch_player_logs(player_name)
+    if err or logs.empty:
+        return None
+    row = logs[logs["DATE"].astype(str) == str(day)]
+    if row.empty:
+        return None
+    abbr = _opp_abbr(row["OPPONENT"].iloc[:1]).iloc[0]
+    for _, name, ab in load_team_abbr_meta():
+        if _opp_abbr(pd.Series([ab])).iloc[0] == abbr:
+            return name
+    return None
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -1805,7 +1864,7 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
         vegas_detail: Optional[Dict[str, Any]] = None
         if opponent:
             try:
-                scoring = load_team_scoring()
+                scoring = load_team_scoring_asof(as_of) if as_of else load_team_scoring()
                 opp_mult, opp_note = opp_multiplier(opponent, stat_col, scoring)
                 if vegas and cfg.get("vegas", True):
                     # The market's total/spread measures tonight's scoring environment directly, so when it is available it
@@ -1822,15 +1881,17 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
         if opponent and cfg["opp_stat"]:
             try:
                 try:
-                    recent_tbl: Optional[pd.DataFrame] = load_opp_allowed_recent()
+                    recent_tbl: Optional[pd.DataFrame] = None if as_of else load_opp_allowed_recent()
                 except Exception:
                     recent_tbl = None
-                opp_detail = opp_stat_detail(opponent, stat_col, load_opp_allowed(), cur, recent_tbl)
+                opp_detail = opp_stat_detail(opponent, stat_col, load_opp_allowed_asof(as_of) if as_of else load_opp_allowed(), cur, recent_tbl)
                 if opp_detail:
                     opp_detail["mult_old"] = opp_mult
                     opp_mult = float(np.clip(opp_mult ** (1.0 - OPP_BLEND) * opp_detail["mult"] ** OPP_BLEND, 0.88, 1.12))
                     opp_detail["mult_final"] = opp_mult
                     try:
+                        if as_of:
+                            raise RuntimeError("position ranks are today's table: skipped in backtests")
                         opp_detail["pos"], rank_note = position_rank_status(opp_detail["abbr"], player_name, stat_col)
                     except Exception:
                         opp_detail["pos"], rank_note = None, RANK_FAILED   # display context only: never break the evaluation
@@ -3045,6 +3106,19 @@ def _odds_backtest_grade(part: pd.DataFrame) -> pd.Series:
     return pd.Series(pd.to_numeric(g["ACTUAL"], errors="coerce").to_numpy(), index=g["SNAP_ID"].astype(str))
 
 
+def _model_backtest_eval_opp(row: Mapping[str, Any]) -> Dict[str, Any]:
+    """Core model + opponent factors and opponent back-to-back, all rebuilt as of the game day (injuries / Vegas still off)."""
+    ss = st.session_state
+    cfg = {**_adj_cfg(), "injuries": False, "opp_stat": True, "vegas": False, "manual_out": [], "manual_q": [], "manual_in": []}
+    day = date.fromisoformat(str(row["DAY"])[:10])
+    opp = opponent_on(str(row["PLAYER"]), day.isoformat())
+    if not opp:
+        return {"error": "opponent not found in the player's log for that day"}
+    return evaluate_nba_prop(str(row["PLAYER"]), str(row["STAT"]), float(row["LINE"]), float(row["OVER"]), float(row["UNDER"]),
+                             opp, day, ss.get("b2b_effects"), (float(ss.get("n0_rate", N_PRIOR_RATE)), float(ss.get("n0_min", N_PRIOR_MIN))),
+                             cfg, None, None, as_of=day.isoformat())
+
+
 def _model_backtest_eval(row: Mapping[str, Any]) -> Dict[str, Any]:
     """Core model on one saved historical prop, logs cut off before its game day (opponent / injuries / Vegas off: no look-ahead)."""
     ss = st.session_state
@@ -3065,7 +3139,8 @@ def render_odds_backtest() -> None:
     )
     store = st.session_state.get(f"obt_{NBA_ODDS_BACKTEST.name}")
     model_backtest.render(
-        st, store.props if store is not None else pd.DataFrame(), _model_backtest_eval,
+        st, store.props if store is not None else pd.DataFrame(),
+        {"Core model": _model_backtest_eval, "Core + opponent & back-to-back": _model_backtest_eval_opp},
         load_text=lambda name: cloud_store.load_text(name, name),
         save_text=lambda name, text, force: cloud_store.save_text(name, text, name, force),
     )
