@@ -3745,6 +3745,10 @@ def main() -> None:
     ss = st.session_state
     api_key = _secret("ODDS_API_KEY")
     cloud_store.configure(_secret("GITHUB_GIST_TOKEN"))
+    try:
+        verdict.BLEND_W = float(_blend_info()["w"])   # calibrated model weight for every verdict (see verdict.py, Dec 11 update)
+    except Exception:
+        pass
     for key, default in (("player", "Jayson Tatum"), ("stat", STATS[0]), ("line", 26.5), ("over", -110),
                          ("under", -110), ("opp", AUTO_OPP), ("board_teams", []), ("editor_ver", 0), ("game_date", _today_et()),
                          ("adj_inj", True), ("adj_opp", True), ("adj_absorb", 1.0), ("adj_out", ""), ("adj_q", ""), ("adj_in", ""),
