@@ -41,6 +41,8 @@ def _startup_problems() -> List[str]:
                        ("best_picks", ("render", "make_row", "rank_picks", "selected_row", "cap_per_game", "sharp_picks")),
                        ("prop_review", ("fit_blend", "blend", "render_blend_banner", "render_calibration", "record_close", "compute_clv", "clv_summary", "render_clv", "render_daily", "day_counts", "graded_days")),
                        ("verdict", ("verdict", "column", "render")),
+                       ("odds_backtest", ("Sport", "run_batch", "render")),
+                       ("model_backtest", ("evaluate_rows", "with_verdicts", "render")),
                        ("live_refresh", ("find_event", "find_row", "movement")),
                        ("shadow_models", ("shrunk_pct", "makes_from_attempts", "summarize", "has_attempts", "has_shots",
                                           "usage_cv", "simulate_points", "compare", "render")),
@@ -80,6 +82,7 @@ import io
 import cloud_store
 import odds_credits
 import odds_backtest
+import model_backtest
 import pin_check
 import consensus
 import injury_watch
@@ -1775,7 +1778,9 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
                       b2b_effects: Optional[Dict[str, Dict[str, float]]] = None,
                       prior_weights: Optional[Tuple[float, float]] = None,
                       adj_cfg: Optional[Dict[str, Any]] = None,
-                      game_spread: Optional[float] = None, vegas: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                      game_spread: Optional[float] = None, vegas: Optional[Dict[str, Any]] = None,
+                      as_of: Optional[str] = None) -> Dict[str, Any]:
+    """Evaluate one prop. `as_of` ('YYYY-MM-DD') keeps only games before that day (model backtests: no look-ahead)."""
     try:
         cfg = {**DEFAULT_ADJ, **(adj_cfg or {})}
         for o in (over_odds, under_odds):
@@ -1787,6 +1792,10 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
         logs, err = fetch_player_logs(player_name)
         if err:
             return {"error": err}
+        if as_of:
+            logs = logs[logs["DATE"].astype(str) < str(as_of)]
+            if logs.empty:
+                return {"error": f"No games for {player_name} before {as_of}."}
         logs = logs.assign(**{stat_col: pd.to_numeric(logs[stat_col], errors="coerce")}).dropna(subset=[stat_col])
         played = logs[logs["MINUTES"] > 0]
         cur = played[played["SEASON"] == "current"].tail(WINDOW)
@@ -3036,13 +3045,29 @@ def _odds_backtest_grade(part: pd.DataFrame) -> pd.Series:
     return pd.Series(pd.to_numeric(g["ACTUAL"], errors="coerce").to_numpy(), index=g["SNAP_ID"].astype(str))
 
 
+def _model_backtest_eval(row: Mapping[str, Any]) -> Dict[str, Any]:
+    """Core model on one saved historical prop, logs cut off before its game day (opponent / injuries / Vegas off: no look-ahead)."""
+    ss = st.session_state
+    cfg = {**_adj_cfg(), "injuries": False, "opp_stat": False, "vegas": False, "manual_out": [], "manual_q": [], "manual_in": []}
+    day = date.fromisoformat(str(row["DAY"])[:10])
+    return evaluate_nba_prop(str(row["PLAYER"]), str(row["STAT"]), float(row["LINE"]), float(row["OVER"]), float(row["UNDER"]),
+                             None, day, ss.get("b2b_effects"), (float(ss.get("n0_rate", N_PRIOR_RATE)), float(ss.get("n0_min", N_PRIOR_MIN))), cfg, None, None,
+                             as_of=day.isoformat())
+
+
 def render_odds_backtest() -> None:
-    """💰 Historical odds backtest (paid Odds API key)."""
+    """💰 Historical odds backtest (paid Odds API key), then 🧠 the model backtest on the same props (0 credits)."""
     odds_backtest.render(
         st, NBA_ODDS_BACKTEST, _secret("ODDS_API_KEY"), _odds_backtest_grade, _today_et().isoformat(),
         load_text=lambda name: cloud_store.load_text(name, name),
         save_text=lambda name, text, force: cloud_store.save_text(name, text, name, force),
         on_headers=odds_credits.record_headers, credits_left=odds_credits.CREDITS.get("remaining"),
+    )
+    store = st.session_state.get(f"obt_{NBA_ODDS_BACKTEST.name}")
+    model_backtest.render(
+        st, store.props if store is not None else pd.DataFrame(), _model_backtest_eval,
+        load_text=lambda name: cloud_store.load_text(name, name),
+        save_text=lambda name, text, force: cloud_store.save_text(name, text, name, force),
     )
 
 
