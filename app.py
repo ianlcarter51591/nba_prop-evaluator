@@ -79,6 +79,7 @@ import io
 
 import cloud_store
 import odds_credits
+import odds_backtest
 import pin_check
 import consensus
 import injury_watch
@@ -3018,6 +3019,33 @@ def render_snapshots() -> None:
                "ACTUAL_MIN and ACTUAL come from the same game log the model uses.")
 
 
+NBA_ODDS_BACKTEST = odds_backtest.Sport(
+    name="NBA", sport_key="basketball_nba", markets=dict(ODDS_API_MARKETS),
+    default_markets=("Points", "Rebounds", "3-Pointers Made"),
+    default_start=date(2026, 10, 20), default_end=date(2026, 11, 18), default_cap=4000,
+)
+
+
+def _odds_backtest_grade(part: pd.DataFrame) -> pd.Series:
+    """ACTUAL per PROP_ID from the same game-log grader the Snapshots tab uses."""
+    import snapshots as sn
+    rows = pd.DataFrame({"SNAP_ID": part["PROP_ID"].astype(str), "PLAYER": part["PLAYER"], "STAT": part["STAT"],
+                         "GAME_DATE": part["DAY"].astype(str), "STATUS": "Pending"})
+    graded, _n, _notes = sn.grade(rows, fetch_player_logs, STAT_COL_BY_LABEL, _today_et().isoformat())
+    g = graded[graded["STATUS"].astype(str) == "Graded"]
+    return pd.Series(pd.to_numeric(g["ACTUAL"], errors="coerce").to_numpy(), index=g["SNAP_ID"].astype(str))
+
+
+def render_odds_backtest() -> None:
+    """💰 Historical odds backtest (paid Odds API key)."""
+    odds_backtest.render(
+        st, NBA_ODDS_BACKTEST, _secret("ODDS_API_KEY"), _odds_backtest_grade, _today_et().isoformat(),
+        load_text=lambda name: cloud_store.load_text(name, name),
+        save_text=lambda name, text, force: cloud_store.save_text(name, text, name, force),
+        on_headers=odds_credits.record_headers, credits_left=odds_credits.CREDITS.get("remaining"),
+    )
+
+
 def render_backtest() -> None:
     ss = st.session_state
     st.markdown(
@@ -3912,6 +3940,7 @@ def main() -> None:
             ss["snapshots"] = load_snapshots()
         shared_ui.render_parlay(st, ss["snapshots"], _fav_save, _open_snapshot_row)
     with tab_bt:
+        render_odds_backtest()
         render_backtest()
         render_position_backtest()
 
