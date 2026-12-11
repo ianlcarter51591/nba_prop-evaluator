@@ -406,13 +406,14 @@ class TestBestPicksFilters(unittest.TestCase):
         self.assertEqual((rule["hits"], rule["misses"]), (0, 1))
         plus = rv.day_counts(d, "2026-11-17", "GAME_DATE", "Plus-money picks")
         self.assertEqual((plus["hits"], plus["misses"]), (1, 0))
-        d["P_OVER"], d["PM_OVER"] = 60.0, 50.0                                          # model leans Over by 10 pts: STRONG in NBA
-        strong = rv.day_counts(d, "2026-11-17", "GAME_DATE", "Verdict: STRONG BET only")
-        self.assertEqual((strong["hits"], strong["misses"]), (0, 1))
-        d["P_OVER"] = 52.0                                                              # small lean: plain BET, not STRONG
+        d["P_OVER"], d["PM_OVER"] = 60.0, 50.0           # 10-pt raw model lean: NOT enough once calibrated (Dec 11 rule)
         self.assertIsNone(rv.day_counts(d, "2026-11-17", "GAME_DATE", "Verdict: STRONG BET only")["win_pct"])
+        d["P_OVER"], d["PM_OVER"] = 99.0, 60.0           # the market itself makes the Over a +EV price: calibrated EV > 0
+        d["OVER_ODDS"] = -110
+        strong = rv.day_counts(d, "2026-11-17", "GAME_DATE", "Verdict: STRONG BET only")
+        self.assertEqual((strong["hits"], strong["misses"]), (1, 1))                   # both small-gap agrees picks at minus odds
         bet = rv.day_counts(d, "2026-11-17", "GAME_DATE", "Verdict: BET picks (current rule)")
-        self.assertEqual((bet["hits"], bet["misses"]), (0, 1))                         # only the 2.5-pt agrees pick at minus odds (NBA rule)
+        self.assertEqual((bet["hits"], bet["misses"]), (1, 1))                         # NBA has no plain BET: same as STRONG
         self.assertIsNone(rv.day_counts(d.drop(columns=["PIN_FLAG"]), "2026-11-17", "GAME_DATE", "Verdict: BET picks (current rule)")["win_pct"])
 
 
