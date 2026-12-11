@@ -495,7 +495,10 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
         over = d["SHOWN_SIDE"].astype(str).str.lower().isin(["over", "yes"])
         col = lambda c: pd.to_numeric(d[c], errors="coerce") if c in d.columns else pd.Series(np.nan, index=d.index)
         edge = pd.Series(np.where(over, col("P_OVER") - col("PM_OVER"), col("P_UNDER") - col("PM_UNDER")), index=d.index)
-        lv = verdict.column(d["SHOWN_SIDE"].astype(str), _shown_odds(d), d["PIN_FLAG"], gap, pd.Series(np.nan, index=d.index), d["STAT"],
+        pm_side = pd.Series(np.where(over, col("P_OVER"), col("P_UNDER")), index=d.index)
+        pk_side = pd.Series(np.where(over, col("PM_OVER"), col("PM_UNDER")), index=d.index)
+        cal_ev = pd.Series(verdict.calibrated_ev(pm_side, pk_side, _shown_odds(d)), index=d.index)
+        lv = verdict.column(d["SHOWN_SIDE"].astype(str), _shown_odds(d), d["PIN_FLAG"], gap, cal_ev, d["STAT"],
                             model_edge=edge)
         return d[lv.isin([verdict.STRONG] if how.endswith("only") else [verdict.BET, verdict.STRONG, verdict.LEAN])]
     if how in MATCHUP_FILTERS:
