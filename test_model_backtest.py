@@ -131,5 +131,137 @@ class TestRealModel(unittest.TestCase):
         self.assertIn("error", r)
 
 
+class TestCompare(unittest.TestCase):
+    def test_w_fit_finds_an_informative_model(self) -> None:
+        rng = np.random.default_rng(0)
+        n = 600
+        true = rng.uniform(0.3, 0.7, n)
+        y = (rng.uniform(size=n) < true).astype(float)
+        pr = pd.DataFrame({"PROP_ID": [f"p{i}" for i in range(n)], "DAY": "2026-10-21", "GAME": "X", "PLAYER": "P", "STAT": "Points",
+                           "LINE": 10.5, "OVER": -110, "UNDER": -110, "PIN_STATUS": "Same line", "GAP_OVER": 0.0, "FAV_SIDE": "Over",
+                           "ACTUAL": np.where(y == 1, 12.0, 9.0)})
+        market = 0.5 + 0.5 * (true - 0.5)                                     # the market knows half of the truth
+        def res(p_over: np.ndarray) -> pd.DataFrame:
+            return pd.DataFrame({"PROP_ID": pr["PROP_ID"], "SIDE": "Over", "ODDS": -110, "P_MODEL": 100 * p_over, "P_MARKET": 100 * market,
+                                 "EDGE": 100 * p_over - 50, "EV_PCT": 0.0, "ERROR": ""})
+        n = 3000
+        true = rng.uniform(0.2, 0.8, n)
+        y = (rng.uniform(size=n) < true).astype(float)
+        market = 0.5 + 0.5 * (true - 0.5)
+        pr = pr.iloc[:0].reindex(range(n)).assign(PROP_ID=[f"p{i}" for i in range(n)], DAY="2026-10-21", GAME="X", PLAYER="P",
+                                                  STAT="Points", LINE=10.5, OVER=-110, UNDER=-110, PIN_STATUS="Same line",
+                                                  GAP_OVER=0.0, FAV_SIDE="Over", ACTUAL=np.where(y == 1, 12.0, 9.0))
+        t = mb.compare({"Informed": res(true), "Noise": res(rng.uniform(0.2, 0.8, n))}, pr).set_index("VARIANT")
+        self.assertGreater(t.loc["Informed", "W_FIT"], 0.5)                  # knows the truth: earns weight
+        self.assertLessEqual(t.loc["Noise", "W_FIT"], 0.1)                   # pure noise: ~0
+        self.assertLess(t.loc["Informed", "LOGLOSS_BEST"], t.loc["Informed", "LOGLOSS_MARKET"])
+        self.assertEqual(int(t.loc["Informed", "PROPS"]), n)
+
+    def test_compare_uses_common_props_only(self) -> None:
+        r1 = mb.evaluate_rows(props(), fake_eval)
+        r2 = r1[r1["PROP_ID"].isin(["a", "b"])]
+        t = mb.compare({"A": r1, "B": r2}, props())
+        self.assertEqual(list(t["PROPS"]), [2, 2])
+
+    def test_file_names(self) -> None:
+        self.assertEqual(mb.file_for("Core model", True), "model_backtest_nba.csv")
+        self.assertEqual(mb.file_for("Core + opponent & back-to-back", False), "model_backtest_nba_core___opponent___back_to_back.csv")
+
+
+class TestVariantsPage(unittest.TestCase):
+    def test_two_variants_saved_separately_and_compared(self) -> None:
+        st, saved = MagicMock(), {}
+        st.session_state = {}
+        st.columns.side_effect = lambda n: [st] * n
+        st.checkbox.return_value = False
+        st.number_input.side_effect = lambda label, lo, hi, val, step, **k: val
+        st.radio.side_effect = lambda label, opts, **k: opts[1]
+        st.button.side_effect = lambda label, **k: label.startswith("▶️")
+        evs = {"Core model": fake_eval, "With opp": fake_eval}
+        mb.render(st, props(), evs, lambda n: saved.get(n), lambda n, t, f: saved.__setitem__(n, t))
+        self.assertIn("model_backtest_nba_with_opp.csv", saved)
+        self.assertNotIn("model_backtest_nba.csv", saved)                       # only the chosen version ran
+        saved["model_backtest_nba.csv"] = saved["model_backtest_nba_with_opp.csv"]
+        st2 = MagicMock()
+        st2.session_state = {}
+        st2.columns.side_effect = lambda n: [st2] * n
+        st2.checkbox.return_value = False
+        st2.button.return_value = False
+        st2.number_input.side_effect = lambda label, lo, hi, val, step, **k: val
+        st2.radio.side_effect = lambda label, opts, **k: opts[0]
+        mb.render(st2, props(), evs, lambda n: saved.get(n), lambda n, t, f: saved.__setitem__(n, t))
+        shown = [c.args[0] for c in st2.dataframe.call_args_list]
+        self.assertTrue(any(isinstance(x, pd.DataFrame) and "W_FIT" in x.columns for x in shown))
+
+
+class TestPointInTime(unittest.TestCase):
+    """The opponent tables used by the backtest only see games BEFORE the game day."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import test_integration as ti
+        cls.app = ti.load_app()
+        cls.app.st.session_state.update({"adj_inj": True, "adj_opp": True, "adj_vegas": True, "adj_absorb": 1.0, "adj_out": "",
+                                         "adj_q": "", "adj_in": "", "n0_rate": 10, "n0_min": 10})
+
+    def league(self) -> pd.DataFrame:
+        rows = []
+        for i, d in enumerate(pd.date_range("2026-10-21", periods=20, freq="D").strftime("%Y-%m-%d")):
+            for k, pid in enumerate(("p1", "p2", "p3", "p4")):
+                opp = "BOS" if (i + k) % 2 == 0 else "NYK"                           # everyone faces both teams
+                pts = 40.0 if (d >= "2026-11-01" and opp == "BOS") else 20.0        # BOS collapses after Nov 1 (the future)
+                row = {c: 5.0 for c in self.app.STAT_COL.values()}
+                row.update({"PID": pid, "DATE": d, "POINTS": pts, "MINUTES": 30.0, "OPPONENT": f"vs. {opp}", "OPP": opp})
+                rows.append(row)
+        return pd.DataFrame(rows)
+
+    def test_opp_allowed_asof_ignores_future_games(self) -> None:
+        with patch.object(self.app, "load_league_games", return_value=self.league()):
+            early = self.app.load_opp_allowed_asof("2026-10-31")
+            late = self.app.load_opp_allowed_asof("2026-11-10")
+        self.assertAlmostEqual(float(early.loc["BOS", "POINTS"]), float(early.loc["NYK", "POINTS"]), places=6)   # no hint of the future
+        self.assertGreater(float(late.loc["BOS", "POINTS"]), float(late.loc["NYK", "POINTS"]))
+
+    def test_team_scoring_asof(self) -> None:
+        res = pd.DataFrame({"DATE": ["2026-10-22", "2026-10-25", "2026-11-03"], "PF": [100.0, 110.0, 150.0], "PA": [90.0, 95.0, 80.0]})
+        with patch.object(self.app, "load_team_meta", return_value=[("1", "Boston Celtics"), ("2", "New York Knicks")]), \
+             patch.object(self.app, "_team_results", return_value=res):
+            t = self.app.load_team_scoring_asof("2026-11-01")
+        self.assertEqual(int(t.loc["Boston Celtics", "GAMES"]), 2)
+        self.assertEqual(float(t.loc["Boston Celtics", "PF"]), 210.0)
+
+    def test_opponent_on_and_variant_eval(self) -> None:
+        import test_integration as ti
+        logs = ti.synthetic_logs(self.app)
+        day = logs.loc[logs["SEASON"] == "current", "DATE"].iloc[5]
+        meta = [("1", "Boston Celtics", "BOS"), ("2", "New York Knicks", "NY")]
+        with patch.object(self.app, "fetch_player_logs", return_value=(logs, None)), \
+             patch.object(self.app, "load_team_abbr_meta", return_value=meta):
+            self.assertEqual(self.app.opponent_on("Test Player", day), "Boston Celtics")
+            self.assertIsNone(self.app.opponent_on("Test Player", "2026-12-25"))
+        seen = {}
+        def allowed_asof(as_of: str) -> pd.DataFrame:
+            seen["as_of"] = as_of
+            return ti.ALLOWED(1.15)
+        patches = [patch.object(self.app, "fetch_player_logs", return_value=(logs, None)),
+                   patch.object(self.app, "load_team_abbr_meta", return_value=meta),
+                   patch.object(self.app, "load_team_scoring_asof", side_effect=lambda a: (_ for _ in ()).throw(ValueError("none"))),
+                   patch.object(self.app, "load_opp_allowed_asof", side_effect=allowed_asof),
+                   patch.object(self.app, "load_opp_allowed", side_effect=AssertionError("today's table used in a backtest")),
+                   patch.object(self.app, "load_team_game_dates", return_value=[]),
+                   patch.object(self.app, "position_rank_status", side_effect=AssertionError("today's ranks used"))]
+        for p in patches:
+            p.start()
+        try:
+            r = self.app._model_backtest_eval_opp({"PLAYER": "Test Player", "STAT": "Points", "LINE": 25.5, "OVER": -110,
+                                                   "UNDER": -110, "DAY": day})
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertNotIn("error", r)
+        self.assertEqual(seen["as_of"], day)
+        self.assertEqual(r["opp_detail"]["abbr"], "BOS")
+
+
 if __name__ == "__main__":
     unittest.main()
