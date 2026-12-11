@@ -70,7 +70,7 @@ from __future__ import annotations
 from datetime import datetime
 import re
 import unicodedata
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -665,6 +665,94 @@ def recent(snaps: pd.DataFrame, date_col: str, today: str, how: str = "All props
     return t
 
 
+ALL_TIME_GROUPS: Tuple[str, ...] = ("Placed bets", "Verdict: STRONG BET only", "Verdict: BET picks (current rule)",
+                                    "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "Placed parlay legs")
+
+
+RULE_BUILT_THROUGH = "2026-11-28"      # the verdict rule was fit on Nov 19-28 props: results after this date are the honest test
+SINCE_OPTIONS: Dict[str, str] = {"All time": "", "Since Nov 29 (after the rule was built)": "2026-11-29"}
+
+
+def _all_time_rows(snaps: Optional[pd.DataFrame], date_col: str, today: str, how: str, start: str = "") -> pd.DataFrame:
+    """Every decided (Hit/Miss/Push) pick of filter `how` across all graded game days before `today` (each day filtered on its own,
+    exactly as the Daily results panel does, so day-based filters like 'Best Picks top 10' keep their meaning)."""
+    days = [x for x in graded_days(snaps, date_col, today) if x >= start]
+    if not days:
+        return pd.DataFrame()
+    day_col = snaps[date_col].astype(str)
+    parts = [_filter_picks(snaps[day_col == d], how) for d in days]
+    parts = [x for x in parts if not x.empty]
+    if not parts:
+        return pd.DataFrame()
+    d = pd.concat(parts)
+    return d[d["SHOWN_RESULT"].astype(str).isin(["Hit", "Miss", "Push"])]
+
+
+def all_time(snaps: Optional[pd.DataFrame], date_col: str, today: str, how: str = "All props", start: str = "") -> Dict[str, Any]:
+    """All-time totals for one filter: hits, misses, pushes, win_pct, units, roi_pct, price_be_pct, staked, no_price, days, since."""
+    out: Dict[str, Any] = {"hits": 0, "misses": 0, "pushes": 0, "win_pct": None, "units": None, "roi_pct": None,
+                           "price_be_pct": None, "staked": 0, "no_price": 0, "days": 0, "since": ""}
+    if snaps is None or snaps.empty:
+        return out
+    d = _all_time_rows(snaps, date_col, today, how, start)
+    if d.empty:
+        return out
+    res = d["SHOWN_RESULT"].astype(str)
+    out.update(hits=int((res == "Hit").sum()), misses=int((res == "Miss").sum()), pushes=int((res == "Push").sum()))
+    dec = out["hits"] + out["misses"]
+    out["win_pct"] = 100.0 * out["hits"] / dec if dec else None
+    days = d[date_col].astype(str)
+    out.update(days=int(days.nunique()), since=str(days.min()))
+    if how != "Placed parlay legs":
+        out.update(_money(d))
+    return out
+
+
+def all_time_table(snaps: Optional[pd.DataFrame], date_col: str, today: str,
+                   groups: Sequence[str] = ALL_TIME_GROUPS, start: str = "") -> pd.DataFrame:
+    """One all-time row per group: PICKS, W, L, P, WIN_%, NEEDED_%, UNITS, ROI_%, SINCE (groups with no decided picks are left out)."""
+    cols = ["GROUP", "PICKS", "W", "L", "P", "WIN_%", "NEEDED_%", "UNITS", "ROI_%", "SINCE"]
+    rows = []
+    for g in groups:
+        c = all_time(snaps, date_col, today, g, start)
+        n = c["hits"] + c["misses"] + c["pushes"]
+        if not n:
+            continue
+        rows.append({"GROUP": g, "PICKS": n, "W": c["hits"], "L": c["misses"], "P": c["pushes"],
+                     "WIN_%": None if c["win_pct"] is None else round(c["win_pct"], 1),
+                     "NEEDED_%": None if c["price_be_pct"] is None else round(c["price_be_pct"], 1),
+                     "UNITS": None if c["units"] is None else round(c["units"], 2),
+                     "ROI_%": None if c["roi_pct"] is None else round(c["roi_pct"], 1), "SINCE": c["since"]})
+    return pd.DataFrame(rows, columns=cols)
+
+
+def render_all_time(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: str, how: str) -> None:
+    """📈 All-time: win %, record, units and ROI for the chosen filter, plus a table of the key groups."""
+    st.markdown("### 📈 All-time")
+    span = st.radio("Period", list(SINCE_OPTIONS), horizontal=True, key="all_time_span")
+    start = SINCE_OPTIONS.get(span, "") if isinstance(span, str) else ""
+    c = all_time(snaps, date_col, today, how, start)
+    if c["win_pct"] is None:
+        st.caption(f"No decided picks yet for: {how}.")
+    else:
+        be = c["price_be_pct"] if c["price_be_pct"] is not None else BREAK_EVEN
+        m1, m2, m3 = st.columns(3)
+        m1.metric("All-time win %", f"{c['win_pct']:.1f}%", delta=f"{c['win_pct'] - be:+.1f} vs {be:.1f}% needed")
+        m2.metric("Record", f"{c['hits']}-{c['misses']}" + (f"-{c['pushes']}" if c["pushes"] else ""))
+        if c["units"] is not None:
+            m3.metric("Units (1u each)", f"{c['units']:+.2f} u", delta=f"ROI {c['roi_pct']:+.1f}%")
+        else:
+            m3.metric("Units", "—")
+        st.caption(f"{how} · {c['days']} graded game day(s) since {c['since']}. Win % counts wins and losses only (pushes are refunds); "
+                   "'needed' is the break-even win % at the saved prices.")
+    tab = all_time_table(snaps, date_col, today, start=start)
+    if len(tab):
+        st.dataframe(tab, use_container_width=True, hide_index=True)
+        st.caption("Placed bets = your recorded solo bets at the price you recorded. Parlay legs show win % only (a leg has no price of its own). "
+                   f"The verdict rule was built from props through {RULE_BUILT_THROUGH}, so 'All time' flatters the Verdict rows: judge the rule "
+                   "on 'Since Nov 29'. Under ~100 picks, a few points of win % either way is mostly luck.")
+
+
 def needs_grading(snaps: Optional[pd.DataFrame], date_col: str, today: str) -> bool:
     """True when props from a day before `today` are still pending."""
     if snaps is None or snaps.empty:
@@ -793,6 +881,10 @@ def render_daily(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: s
         t = by_stat(snaps, day, date_col, how)
         if len(t) > 1:
             st.dataframe(t, use_container_width=True, hide_index=True)
+    try:
+        render_all_time(st, snaps, date_col, today, how)
+    except Exception as e:
+        st.caption(f"All-time totals unavailable ({str(e)[:80]}).")
     if how in TRACKER:
         try:
             import strong_track
