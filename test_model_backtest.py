@@ -59,7 +59,7 @@ class TestPipeline(unittest.TestCase):
 
     def test_verdicts_rebuilt(self) -> None:
         d = mb.with_verdicts(self.results(), props()).set_index("PROP_ID")
-        self.assertEqual(d.loc["a", "VERDICT"], "⭐ STRONG BET")           # Pinnacle agrees by 2, edge 8 (5-15 band), minus odds
+        self.assertEqual(d.loc["a", "VERDICT"], "⏸️ PASS")                 # Pinnacle agrees by 2, but an 8-pt raw edge isn't a calibrated edge
         self.assertEqual(d.loc["b", "VERDICT"], "🚫 FADE")                  # converted 1.5 = Flat
         self.assertEqual(d.loc["c", "VERDICT"], "🚫 FADE")                  # Pinnacle disagrees with the Over
         self.assertNotIn("e", d.index)                                     # model error dropped
@@ -67,7 +67,8 @@ class TestPipeline(unittest.TestCase):
     def test_report_tables(self) -> None:
         tabs = mb.report(mb.with_verdicts(self.results(), props()))
         v = tabs["verdict"].set_index("VERDICT")
-        self.assertEqual(int(v.loc["⭐ STRONG BET", "W"]), 1)
+        self.assertEqual(int(v.loc["⏸️ PASS", "W"]), 1)
+        self.assertNotIn("⭐ STRONG BET", v.index)
         self.assertEqual(int(tabs["edge"]["PICKS"].sum()), 3)                # P4 Under is plus money: outside -160..-100
         self.assertIn("AVG_MODEL_%", tabs["calibration"].columns)
         self.assertEqual(set(tabs["edge_pin"]["FLAG"]), {"Agrees", "Flat", "Disagrees"})
