@@ -11,11 +11,14 @@ Verdict : verdict.verdict(side, odds, Pinnacle flag, Pinnacle gap, calibrated EV
           side gap g = GAP_OVER (Over) or -GAP_OVER (Under); dead zone 1 pt (2 pts on converted lines);
           g >= dead -> Agrees, g <= -dead -> Disagrees, else Flat.
 Money   : 1 unit at DraftKings' price for the model's side; NEEDED_% = mean(100 / decimal) = break-even win %.
+Compare : on props every variant evaluated (pushes dropped), Over chances p_m (model) and p_k (market), outcome y = Over won:
+          log-loss L(p) = -mean(y ln p + (1-y) ln(1-p));  W_FIT = argmin over w in {0, .05, ..., 1} of L(blend(p_m, p_k, w)),
+          blend = sigmoid(w logit p_m + (1-w) logit p_k).  W_FIT > 0 means the variant adds information the market lacks.
 """
 from __future__ import annotations
 
 import io
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -135,6 +138,72 @@ def report(d: pd.DataFrame) -> Dict[str, pd.DataFrame]:
     }
 
 
+W_GRID = np.round(np.arange(0.0, 1.0001, 0.05), 2)
+
+
+def _over_probs(d: pd.DataFrame) -> Tuple[np.ndarray, np.ndarray]:
+    """Model and market Over chances (0-1) from the model side's P_MODEL / P_MARKET (%)."""
+    over = d["SIDE"].astype(str).eq("Over").to_numpy()
+    pm, pk = pd.to_numeric(d["P_MODEL"], errors="coerce").to_numpy(float), pd.to_numeric(d["P_MARKET"], errors="coerce").to_numpy(float)
+    return np.where(over, pm, 100.0 - pm) / 100.0, np.where(over, pk, 100.0 - pk) / 100.0
+
+
+def _logit(p: np.ndarray) -> np.ndarray:
+    q = np.clip(p, 1e-4, 1 - 1e-4)
+    return np.log(q / (1 - q))
+
+
+def log_loss_curve(y: np.ndarray, pm: np.ndarray, pk: np.ndarray) -> np.ndarray:
+    """Log-loss of blend(pm, pk, w) for every w in W_GRID (vectorized: grid x props)."""
+    z = W_GRID[:, None] * _logit(pm)[None, :] + (1.0 - W_GRID[:, None]) * _logit(pk)[None, :]
+    p = np.clip(1.0 / (1.0 + np.exp(-z)), 1e-4, 1 - 1e-4)
+    return -np.mean(y[None, :] * np.log(p) + (1.0 - y[None, :]) * np.log(1.0 - p), axis=1)
+
+
+def compare(results: Mapping[str, pd.DataFrame], props: pd.DataFrame) -> pd.DataFrame:
+    """One row per variant on the props EVERY variant evaluated: PROPS, LOGLOSS_MARKET, LOGLOSS_MODEL, W_FIT, LOGLOSS_BEST,
+    plus the model side's record at -160..-100 when its raw edge is 5+ points (WIN_%, NEEDED_%, ROI_%)."""
+    cols = ["VARIANT", "PROPS", "LOGLOSS_MARKET", "LOGLOSS_MODEL", "W_FIT", "LOGLOSS_BEST", "EDGE5_PICKS", "EDGE5_WIN_%",
+            "EDGE5_NEEDED_%", "EDGE5_ROI_%"]
+    ok = {k: v[v["ERROR"].fillna("").astype(str) == ""] for k, v in results.items() if v is not None and not v.empty}
+    if not ok:
+        return pd.DataFrame(columns=cols)
+    act = props.assign(_A=pd.to_numeric(props["ACTUAL"], errors="coerce"), _L=pd.to_numeric(props["LINE"], errors="coerce"))
+    act = act[act["_A"].notna() & (act["_A"] != act["_L"])]
+    common = set(act["PROP_ID"].astype(str))
+    for v in ok.values():
+        common &= set(v["PROP_ID"].astype(str))
+    rows = []
+    for name, v in ok.items():
+        d = v[v["PROP_ID"].astype(str).isin(common)].merge(act[["PROP_ID", "_A", "_L", "STAT", "LINE", "ACTUAL", "PIN_STATUS",
+                                                                  "GAP_OVER", "DAY", "GAME", "PLAYER", "OVER", "UNDER"]],
+                                                            on="PROP_ID", how="inner")
+        if d.empty:
+            continue
+        pm, pk = _over_probs(d)
+        y = (d["_A"] > d["_L"]).to_numpy(float)
+        curve = log_loss_curve(y, pm, pk)
+        g = graded(d.drop(columns=["_A", "_L"]))
+        e5 = g[g["ODDS_OK"] & (g["EDGE"] >= 5.0)]
+        n5 = int(e5["WIN"].sum() + e5["LOSS"].sum())
+        rows.append({"VARIANT": name, "PROPS": int(len(d)), "LOGLOSS_MARKET": round(float(curve[0]), 4),
+                     "LOGLOSS_MODEL": round(float(curve[-1]), 4), "W_FIT": float(W_GRID[int(np.argmin(curve))]),
+                     "LOGLOSS_BEST": round(float(curve.min()), 4), "EDGE5_PICKS": int(len(e5)),
+                     "EDGE5_WIN_%": round(100.0 * e5["WIN"].sum() / n5, 1) if n5 else None,
+                     "EDGE5_NEEDED_%": round(float(e5.loc[e5["PUSH"] == 0, "NEED"].mean()), 1) if n5 else None,
+                     "EDGE5_ROI_%": round(100.0 * e5["UNITS"].sum() / len(e5), 1) if len(e5) else None})
+    return pd.DataFrame(rows, columns=cols)
+
+
+def _slug(name: str) -> str:
+    return "".join(ch if ch.isalnum() else "_" for ch in name.lower()).strip("_")
+
+
+def file_for(name: str, first: bool, base: str = "model_backtest_nba") -> str:
+    """Saved-results file per variant (the first variant keeps the original name so earlier runs still load)."""
+    return f"{base}.csv" if first else f"{base}_{_slug(name)}.csv"
+
+
 def to_text(df: pd.DataFrame) -> str:
     return df.to_csv(index=False)
 
@@ -149,51 +218,69 @@ def from_text(text: Optional[str]) -> pd.DataFrame:
     return d[RESULT_COLS]
 
 
-def render(st: Any, props: pd.DataFrame, evaluate: Callable[[Mapping[str, Any]], Dict[str, Any]],
+def render(st: Any, props: pd.DataFrame,
+           evaluate: Union[Callable[[Mapping[str, Any]], Dict[str, Any]], Mapping[str, Callable[[Mapping[str, Any]], Dict[str, Any]]]],
            load_text: Callable[[str], Optional[str]], save_text: Callable[[str, str, bool], None],
            name: str = "model_backtest_nba.csv") -> None:
-    """🧠 Model backtest expander."""
-    key = "mbt_results"
+    """🧠 Model backtest expander. `evaluate` is one evaluator or {variant name: evaluator}; variants are compared side by side."""
+    variants: Dict[str, Callable[[Mapping[str, Any]], Dict[str, Any]]] = (
+        dict(evaluate) if isinstance(evaluate, Mapping) else {"Core model": evaluate})
+    names = list(variants)
+    base = name[:-4] if name.endswith(".csv") else name
+    files = {n: file_for(n, i == 0, base) for i, n in enumerate(names)}
     with st.expander("🧠 Model backtest on those props (0 credits): does the model's edge beat DraftKings?", expanded=False):
         st.caption("Runs your model on each saved historical prop using only game logs from BEFORE that game, then grades its side at "
-                   "DraftKings' price and rebuilds the verdict with the saved Pinnacle prices. Opponent, injury and Vegas adjustments are "
-                   "off (their data only exists as of today). Uses no Odds API credits.")
+                   "DraftKings' price and rebuilds the verdict with the saved Pinnacle prices. Injury and Vegas adjustments are off "
+                   "(their data only exists as of today). Uses no Odds API credits.")
         if props is None or props.empty:
             st.info("Run the 💰 historical odds backtest first: this uses the props it saved.")
             return
-        if key not in st.session_state:
-            st.session_state[key] = from_text(load_text(name))
+        for n in names:
+            k = f"mbt_results::{n}"
+            if k not in st.session_state:
+                st.session_state[k] = from_text(load_text(files[n]))
+        pick = st.radio("Model version", names, horizontal=True, key="mbt_variant") if len(names) > 1 else names[0]
+        pick = pick if pick in variants else names[0]
+        key = f"mbt_results::{pick}"
         res: pd.DataFrame = st.session_state[key]
         graded_props = props[pd.to_numeric(props["ACTUAL"], errors="coerce").notna() & (props["FAV_SIDE"].astype(str) != "")]
         todo = graded_props[~graded_props["PROP_ID"].astype(str).isin(res["PROP_ID"].astype(str))]
-        st.caption(f"{len(res)} of {len(graded_props)} graded props with a Pinnacle price evaluated · {len(todo)} to go.")
+        st.caption(f"{pick}: {len(res)} of {len(graded_props)} graded props with a Pinnacle price evaluated · {len(todo)} to go.")
         c1, c2, c3 = st.columns(3)
         per_run = int(c1.number_input("Props per run", 50, 2000, 400, 50, key="mbt_per_run"))
         if c2.button("▶️ Evaluate next props", key="mbt_run", disabled=todo.empty):
             bar = st.progress(0.0, text="Running the model…")
-            base = res.copy()
+            prev = res.copy()
 
             def keep(part: pd.DataFrame) -> None:
-                save_text(name, to_text(pd.concat([base, part], ignore_index=True)), False)
+                save_text(files[pick], to_text(pd.concat([prev, part], ignore_index=True)), False)
 
-            new = evaluate_rows(todo.head(per_run), evaluate, lambda i, n: bar.progress(i / max(n, 1), text=f"{i} of {n} props"), keep)
-            res = pd.concat([base, new], ignore_index=True) if not base.empty else new
+            new = evaluate_rows(todo.head(per_run), variants[pick], lambda i, n: bar.progress(i / max(n, 1), text=f"{i} of {n} props"), keep)
+            res = pd.concat([prev, new], ignore_index=True) if not prev.empty else new
             st.session_state[key] = res
-            save_text(name, to_text(res), True)
+            save_text(files[pick], to_text(res), True)
             bar.empty()
             bad = int((new["ERROR"].fillna("").astype(str) != "").sum())
-            st.success(f"Evaluated {len(new)} props" + (f" ({bad} couldn't be evaluated: missing game logs)" if bad else "") + ".")
-        if c3.checkbox("Allow reset", key="mbt_allow") and c3.button("🗑️ Reset", key="mbt_reset"):
+            st.success(f"Evaluated {len(new)} props" + (f" ({bad} couldn't be evaluated: missing game logs or opponent)" if bad else "") + ".")
+        if c3.checkbox("Allow reset", key="mbt_allow") and c3.button("🗑️ Reset this version", key="mbt_reset"):
             st.session_state[key] = pd.DataFrame(columns=RESULT_COLS)
-            save_text(name, "", True)
+            save_text(files[pick], "", True)
             st.rerun()
+        if len(names) > 1:
+            cmp_tab = compare({n: st.session_state[f"mbt_results::{n}"] for n in names}, props)
+            if len(cmp_tab):
+                st.markdown("**Versions compared on the same props** (lower log-loss = better chances; W_FIT = weight the model earns "
+                            "against the market, 0 = adds nothing)")
+                st.dataframe(cmp_tab, use_container_width=True, hide_index=True)
+                if len(cmp_tab) == len(names) and cmp_tab["PROPS"].min() < 300:
+                    st.caption("Fewer than 300 shared props: finish evaluating every version before trusting the comparison.")
         if res.empty:
             return
         tabs = report(with_verdicts(res, props))
         if tabs["verdict"].empty:
             st.info("No graded results yet.")
             return
-        st.markdown("**Rebuilt verdicts** (model side, any price)")
+        st.markdown(f"**{pick}: rebuilt verdicts** (model side, any price)")
         st.dataframe(tabs["verdict"], use_container_width=True, hide_index=True)
         st.markdown("**By model edge** (model chance − DraftKings fair chance; −160 to −100)")
         st.dataframe(tabs["edge"], use_container_width=True, hide_index=True)
@@ -203,7 +290,7 @@ def render(st: Any, props: pd.DataFrame, evaluate: Callable[[Mapping[str, Any]],
         st.dataframe(tabs["stat"], use_container_width=True, hide_index=True)
         st.markdown("**Calibration** (does a 60% model pick win about 60%?)")
         st.dataframe(tabs["calibration"], use_container_width=True, hide_index=True)
-        st.download_button("⬇️ Download model backtest (CSV)", to_text(with_verdicts(res, props)), file_name="model_backtest_nba_full.csv",
-                           key="mbt_dl")
+        st.download_button("⬇️ Download this version (CSV)", to_text(with_verdicts(res, props)),
+                           file_name=f"{files[pick][:-4]}_full.csv", key="mbt_dl")
         st.caption("A group has an edge only if WIN_% beats NEEDED_% over a few hundred picks. Calibration: if AVG_MODEL_% is far above "
                    "WIN_%, the model is overconfident and its edges are mostly noise.")
