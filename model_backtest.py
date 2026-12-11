@@ -7,7 +7,7 @@ Model   : the app's evaluate function with game logs cut off BEFORE each game da
           adjustments are OFF: their tables only exist as of today and would leak the future into October games.
 Side    : the side with the higher model EV (as the live app picks it).
 Edge    : EDGE = model chance - DraftKings no-vig chance for that side (percentage points).
-Verdict : verdict.verdict(side, odds, Pinnacle flag, Pinnacle gap, model edge) with the flag rebuilt like pin_check.assess:
+Verdict : verdict.verdict(side, odds, Pinnacle flag, Pinnacle gap, calibrated EV, model edge), flag rebuilt like pin_check.assess:
           side gap g = GAP_OVER (Over) or -GAP_OVER (Under); dead zone 1 pt (2 pts on converted lines);
           g >= dead -> Agrees, g <= -dead -> Disagrees, else Flat.
 Money   : 1 unit at DraftKings' price for the model's side; NEEDED_% = mean(100 / decimal) = break-even win %.
@@ -76,8 +76,9 @@ def with_verdicts(model: pd.DataFrame, props: pd.DataFrame) -> pd.DataFrame:
     if d.empty:
         return d.assign(FLAG=[], PIN_GAP=[], VERDICT=[])
     d["FLAG"], d["PIN_GAP"] = pin_flag(d["SIDE"], d["GAP_OVER"], d["PIN_STATUS"])
-    d["VERDICT"] = [vd.verdict(s, o, f, g, None, st, "NBA", e)["level"]
-                    for s, o, f, g, st, e in zip(d["SIDE"], d["ODDS"], d["FLAG"], d["PIN_GAP"], d["STAT"], d["EDGE"])]
+    d["CAL_EV"] = vd.calibrated_ev(d["P_MODEL"], d["P_MARKET"], d["ODDS"])
+    d["VERDICT"] = [vd.verdict(s, o, f, g, ce, st, "NBA", e)["level"]
+                    for s, o, f, g, ce, st, e in zip(d["SIDE"], d["ODDS"], d["FLAG"], d["PIN_GAP"], d["CAL_EV"], d["STAT"], d["EDGE"])]
     return d
 
 
