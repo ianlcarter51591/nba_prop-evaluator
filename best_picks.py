@@ -140,7 +140,8 @@ def rank_picks(rows: Sequence[Mapping[str, Any]], w_model: float = DEFAULT_WEIGH
     d = d.sort_values(["SCORE", "EV_%"], ascending=[False, False]).reset_index(drop=True)
     d["RANK"] = np.arange(1, len(d) + 1)
     import verdict
-    d["VERDICT"] = verdict.column(d["SIDE"], d["ODDS"], d["PIN"], d["PIN_GAP"], d["EV_%"], d["STAT"],
+    cal_ev = pd.Series(verdict.calibrated_ev(d["P_MODEL"], d["P_MARKET"], d["ODDS"], w_blend), index=d.index)  # never the raw model
+    d["VERDICT"] = verdict.column(d["SIDE"], d["ODDS"], d["PIN"], d["PIN_GAP"], cal_ev, d["STAT"],
                                   model_edge=pd.to_numeric(d["P_MODEL"], errors="coerce") - pd.to_numeric(d["P_MARKET"], errors="coerce"))
     return d[ROW_COLS + extra]
 
