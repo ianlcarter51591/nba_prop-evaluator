@@ -1,6 +1,17 @@
 """
 One plain verdict per prop: BET / STRONG BET / FADE / PASS, from the rule your graded props support.
 
+DEC 11 UPDATE (NBA): the raw model edge is not an edge. A point-in-time backtest (1,771 props, Oct 20-Nov 4) and the live
+snapshots (6,756 props) both fit a model weight of ~0-5% in the market blend (log-loss: market 0.686-0.690, raw model
+0.707-0.716), and the old 5-15 point STRONG band lost 19.5% in the backtest. Pinnacle agreeing alone also lost (46-53% won vs
+54-55% needed, 1,332 historical picks). So in NBA:
+    STRONG BET  Pinnacle agrees, gap <= RULE_GAP, minus odds, AND the CALIBRATED EV is positive:
+                calibrated chance = blend(model, market, BLEND_W) (prop_review.blend, logit-space),
+                calibrated EV % = 100 * (calibrated chance * decimal odds - 1).
+    PASS        Pinnacle agrees but the calibrated EV is not positive: tracking only (there is no plain NBA BET any more).
+BLEND_W is the fitted model weight; the app sets it from the graded snapshots, so STRONGs return on their own if the model
+ever earns weight. Older notes below describe the Nov 19-28 rule this replaced.
+
 Evidence (3,119 graded NBA props, Nov 19-28 2026): the model alone lost ~6% and DraftKings' price beat it on every stat, but
 picks where Pinnacle agreed with the side shown by 2.5 points or less, at minus odds, won 62% (+10% ROI, in both halves).
 Plus money lost 22%; Pinnacle "Disagrees" lost 10%, "Flat" 12%; agrees gaps over 2.5 lost money.
@@ -23,14 +34,15 @@ import numpy as np
 import pandas as pd
 
 RULE_GAP = 2.5
+BLEND_W = 0.05                    # model weight in the market blend (Dec 11 fit: 0.05 live, 0.00 backtest); the app updates it
 BET, STRONG, FADE, PASS, LEAN = "✅ BET", "⭐ STRONG BET", "🚫 FADE", "⏸️ PASS", "🟡 LEAN"
 # Per-sport rule. NBA: agrees gaps over 2.5 lost money. NFL (1,046 graded props, Nov 19-27): big agrees gaps did NOT lose
 # (+7% to +17%), so no cap; receiving-yards Overs lost 20% (148 picks), even with Pinnacle agreeing (-12%), so they always fade.
 RULES: Dict[str, Dict[str, Any]] = {
     # NBA model edge (model % - DraftKings no-vig %, points) inside the rule (Nov 19-28): 5-15 pts won 72% (+28%) in both halves
     # and on every stat; over 15 lost (the model is usually missing news); 5 or less was mixed.
-    "NBA": {"gap": RULE_GAP, "fade": {}, "evidence": "won 62% (+10%) in your graded NBA props", "edge_band": (5.0, 15.0),
-            "fade_plus": True, "fade_flat": True, "lean_only": False},
+    "NBA": {"gap": RULE_GAP, "fade": {}, "evidence": "won 62% (+10%) on Nov 19-28 but lost since (46-53% won in 1,332 historical picks)",
+            "edge_band": None, "fade_plus": True, "fade_flat": True, "lean_only": False, "need_calibrated_ev": True},
     # NFL (Nov 30 update): the agrees rule won 62% on Nov 19-27 but lost 20% on Nov 29-30 (172 picks); receiving-yards Overs and
     # Pinnacle Flat flipped too, and plus money was about break-even both weeks. Only "Pinnacle disagrees" lost both weeks
     # (-12%, -15%). So NFL agrees picks are LEAN (unproven), never BET, until a pattern holds for several Sundays.
@@ -38,6 +50,19 @@ RULES: Dict[str, Dict[str, Any]] = {
             "fade_plus": False, "fade_flat": False, "lean_only": True},
 }
 SPORT = "NBA"                     # set by each app at startup (verdict.SPORT = "NFL" in the NFL app)
+
+
+def calibrated_ev(p_model: Any, p_market: Any, odds: Any, w: Optional[float] = None) -> np.ndarray:
+    """Calibrated EV % per row: blend(model, market, w) in logit space (prop_review.blend), priced at `odds` (American)."""
+    pm, pk = np.asarray(pd.to_numeric(pd.Series(np.atleast_1d(p_model)), errors="coerce"), float), \
+        np.asarray(pd.to_numeric(pd.Series(np.atleast_1d(p_market)), errors="coerce"), float)
+    o = np.asarray(pd.to_numeric(pd.Series(np.atleast_1d(odds)), errors="coerce"), float)
+    ww = BLEND_W if w is None else float(w)
+    lg = lambda p: np.log(np.clip(p, 1e-4, 1 - 1e-4) / (1 - np.clip(p, 1e-4, 1 - 1e-4)))
+    pb = 1.0 / (1.0 + np.exp(-(ww * lg(pm / 100.0) + (1.0 - ww) * lg(pk / 100.0))))
+    dec = np.where(o < 0, 1.0 + 100.0 / -o, 1.0 + o / 100.0)
+    out = 100.0 * (pb * dec - 1.0)
+    return np.where(np.isfinite(pm) & np.isfinite(pk) & (np.abs(o) >= 100), out, np.nan)
 
 
 def gap_cap(sport: Optional[str] = None) -> Optional[float]:
@@ -109,8 +134,13 @@ def verdict(side: str, odds: Any, pin_flag: Any, pin_gap: Any, blend_ev: Any = N
                        f"({edge:+.0f} pts), so this is the plain rule, not the stronger version. Check injury news and the live price."}
     if ev is not None and ev > 0:
         return {"level": STRONG, "headline": f"{STRONG}: {side} at {o:+.0f}" if o is not None else f"{STRONG}: {side}",
-                "why": f"Pinnacle agrees{g} at minus odds (the rule that {rule['evidence']}), and the market-blended EV is +{ev:.1f}% too. "
-                       "Check injury news and that the DraftKings price hasn't moved."}
+                "why": f"Pinnacle agrees{g} at minus odds and the CALIBRATED EV (model weighted by how well it has predicted) is "
+                       f"+{ev:.1f}% at this price. Check injury news and that the DraftKings price hasn't moved."}
+    if rule.get("need_calibrated_ev"):
+        evt = f"{ev:+.1f}%" if ev is not None else "not available"
+        return {"level": PASS, "headline": f"{PASS}: Pinnacle agrees, no calibrated edge",
+                "why": f"Pinnacle agrees{g} at minus odds, but once the model is calibrated against the market its EV at this price is "
+                       f"{evt}. Pinnacle agreeing alone lost money in 1,332 historical picks, so this is tracking only: don't bet it."}
     return {"level": BET, "headline": f"{BET}: {side} at {o:+.0f}" if o is not None else f"{BET}: {side}",
             "why": f"Pinnacle agrees{g} at minus odds: the rule that {rule['evidence']}. "
                    "Check injury news and that the DraftKings price hasn't moved."
