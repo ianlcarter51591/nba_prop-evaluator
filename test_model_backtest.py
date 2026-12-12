@@ -263,5 +263,77 @@ class TestPointInTime(unittest.TestCase):
         self.assertEqual(r["opp_detail"]["abbr"], "BOS")
 
 
+class TestVegasVariant(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        import test_integration as ti
+        cls.ti = ti
+        cls.app = ti.load_app()
+        cls.app.st.session_state.update({"adj_inj": True, "adj_opp": True, "adj_vegas": True, "adj_absorb": 1.0, "adj_out": "",
+                                         "adj_q": "", "adj_in": "", "n0_rate": 10, "n0_min": 10})
+
+    def run_variant(self, espn: Any, hist: Any = None) -> Dict[str, Any]:
+        ti, app = self.ti, self.app
+        logs = ti.synthetic_logs(app)
+        day = logs.loc[logs["SEASON"] == "current", "DATE"].iloc[5]
+        meta = [("1", "Boston Celtics", "BOS"), ("2", "Dallas Mavericks", "DAL")]
+        scoring = pd.DataFrame({"PF": [550.0, 560.0], "PA": [540.0, 545.0], "GAMES": [5, 5]}, index=["Boston Celtics", "Dallas Mavericks"])
+        patches = [patch.object(app, "fetch_player_logs", return_value=(logs, None)),
+                   patch.object(app, "load_team_abbr_meta", return_value=meta),
+                   patch.object(app, "load_team_scoring_asof", return_value=scoring),
+                   patch.object(app, "load_team_scoring", side_effect=AssertionError("today's scoring used in a backtest")),
+                   patch.object(app, "load_opp_allowed_asof", return_value=ti.ALLOWED(1.0)),
+                   patch.object(app, "load_team_game_dates", return_value=[]),
+                   patch.object(app, "fetch_game_lines", return_value=espn),
+                   patch.object(app, "historical_game_lines", side_effect=hist or (lambda d, k: {}))]
+        for p in patches:
+            p.start()
+        try:
+            return app._model_backtest_eval_vegas({"PLAYER": "Test Player", "STAT": "Points", "LINE": 25.5, "OVER": -110,
+                                                    "UNDER": -110, "DAY": day, "GAME": "Dallas Mavericks @ Boston Celtics"})
+        finally:
+            for p in patches:
+                p.stop()
+
+    def test_espn_lines_used(self) -> None:
+        r = self.run_variant({"total": 240.0, "home_spread": -4.0, "home": "celtics", "away": "mavericks"})
+        self.assertNotIn("error", r)
+        self.assertIsNotNone(r["vegas"])
+        self.assertEqual(r["vegas"]["team"], "mavericks")
+        rows = mb.evaluate_rows(pd.DataFrame([{"PROP_ID": "x", **{k: 0 for k in ()}}]), lambda _r: r)
+        self.assertEqual(int(rows["VEGAS"].iloc[0]), 1)
+
+    def test_historical_fallback_when_espn_has_none(self) -> None:
+        calls = []
+        def hist(day: str, key: str) -> Dict[str, Any]:
+            calls.append(day)
+            return {"Dallas Mavericks @ Boston Celtics": {"total": 210.0, "home_spread": -2.0, "home": "celtics", "away": "mavericks"}}
+        r = self.run_variant(None, hist)
+        self.assertEqual(len(calls), 1)
+        self.assertAlmostEqual(r["vegas"]["total"], 210.0)
+
+    def test_no_lines_anywhere_still_evaluates(self) -> None:
+        r = self.run_variant(None)
+        self.assertNotIn("error", r)
+        self.assertIsNone(r["vegas"])
+
+    def test_historical_parser(self) -> None:
+        payload = {"data": [{"home_team": "Boston Celtics", "away_team": "Dallas Mavericks", "bookmakers": [{"markets": [
+            {"key": "spreads", "outcomes": [{"name": "Boston Celtics", "point": -6.5}, {"name": "Dallas Mavericks", "point": 6.5}]},
+            {"key": "totals", "outcomes": [{"name": "Over", "point": 228.5}, {"name": "Under", "point": 228.5}]}]}]}]}
+        resp = MagicMock(status_code=200, headers={"x-requests-last": "20"})
+        resp.json.return_value = payload
+        fn = getattr(self.app.historical_game_lines, "__wrapped__", self.app.historical_game_lines)
+        with patch.object(self.app.requests, "get", return_value=resp) as g:
+            out = fn("2026-10-21", "key")
+        self.assertEqual(g.call_args.kwargs["params"]["date"], "2026-10-21T16:00:00Z")
+        line = out["Dallas Mavericks @ Boston Celtics"]
+        self.assertEqual((line["total"], line["home_spread"]), (228.5, -6.5))
+        bad = MagicMock(status_code=401, headers={})
+        with patch.object(self.app.requests, "get", return_value=bad):
+            with self.assertRaises(ValueError):
+                fn("2026-10-21", "key")
+
+
 if __name__ == "__main__":
     unittest.main()
