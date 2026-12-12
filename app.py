@@ -3119,6 +3119,65 @@ def _model_backtest_eval_opp(row: Mapping[str, Any]) -> Dict[str, Any]:
                              cfg, None, None, as_of=day.isoformat())
 
 
+@st.cache_data(ttl=7 * 86400, show_spinner=False)
+def historical_game_lines(day: str, api_key: str) -> Dict[str, Dict[str, Any]]:
+    """DraftKings spreads + totals for every NBA game on `day` from The Odds API's HISTORICAL odds (~11 AM-noon ET snapshot).
+    Costs 20 credits (2 markets x 10) once per day, cached a week. {'Away @ Home' (full names): {'total', 'home_spread', 'home',
+    'away'} with team nicknames, the same shape fetch_game_lines returns}."""
+    if not api_key:
+        return {}
+    resp = requests.get("https://api.the-odds-api.com/v4/historical/sports/basketball_nba/odds",
+                        params={"apiKey": api_key, "regions": "us", "markets": "spreads,totals", "bookmakers": "draftkings",
+                                "oddsFormat": "american", "dateFormat": "iso", "date": f"{day}T16:00:00Z"}, timeout=20)
+    odds_credits.record_headers(resp.headers)
+    if resp.status_code != 200:
+        raise ValueError(f"historical game lines unavailable ({resp.status_code})")   # not cached: a later run retries
+    out: Dict[str, Dict[str, Any]] = {}
+    for ev in (resp.json() or {}).get("data", []) or []:
+        home, away = str(ev.get("home_team", "")), str(ev.get("away_team", ""))
+        total = home_spread = None
+        for b in ev.get("bookmakers", []) or []:
+            for m in b.get("markets", []) or []:
+                for o in m.get("outcomes", []) or []:
+                    if m.get("key") == "totals" and str(o.get("name")) == "Over":
+                        total = o.get("point")
+                    if m.get("key") == "spreads" and str(o.get("name")) == home:
+                        home_spread = o.get("point")
+        if total is not None:
+            out[f"{away} @ {home}"] = {"total": float(total), "home_spread": None if home_spread is None else float(home_spread),
+                                       "home": nickname(home), "away": nickname(away)}
+    return out
+
+
+def _backtest_vegas(row: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """Game lines for a saved prop: ESPN's free scoreboard first (what the live app uses), else the historical Odds API day."""
+    game = str(row.get("GAME", ""))
+    if " @ " not in game:
+        return None
+    away, home = game.split(" @ ", 1)
+    day = str(row["DAY"])[:10]
+    lines = fetch_game_lines(away, home, day)
+    if lines:
+        return lines
+    try:
+        return historical_game_lines(day, _secret("ODDS_API_KEY")).get(game)
+    except Exception:
+        return None
+
+
+def _model_backtest_eval_vegas(row: Mapping[str, Any]) -> Dict[str, Any]:
+    """Core + opponent + back-to-back + Vegas total/spread (team baselines as of the game day; injuries still off)."""
+    ss = st.session_state
+    cfg = {**_adj_cfg(), "injuries": False, "opp_stat": True, "vegas": True, "manual_out": [], "manual_q": [], "manual_in": []}
+    day = date.fromisoformat(str(row["DAY"])[:10])
+    opp = opponent_on(str(row["PLAYER"]), day.isoformat())
+    if not opp:
+        return {"error": "opponent not found in the player's log for that day"}
+    return evaluate_nba_prop(str(row["PLAYER"]), str(row["STAT"]), float(row["LINE"]), float(row["OVER"]), float(row["UNDER"]),
+                             opp, day, ss.get("b2b_effects"), (float(ss.get("n0_rate", N_PRIOR_RATE)), float(ss.get("n0_min", N_PRIOR_MIN))),
+                             cfg, None, _backtest_vegas(row), as_of=day.isoformat())
+
+
 def _model_backtest_eval(row: Mapping[str, Any]) -> Dict[str, Any]:
     """Core model on one saved historical prop, logs cut off before its game day (opponent / injuries / Vegas off: no look-ahead)."""
     ss = st.session_state
@@ -3140,7 +3199,8 @@ def render_odds_backtest() -> None:
     store = st.session_state.get(f"obt_{NBA_ODDS_BACKTEST.name}")
     model_backtest.render(
         st, store.props if store is not None else pd.DataFrame(),
-        {"Core model": _model_backtest_eval, "Core + opponent & back-to-back": _model_backtest_eval_opp},
+        {"Core model": _model_backtest_eval, "Core + opponent & back-to-back": _model_backtest_eval_opp,
+         "Core + opponent + Vegas": _model_backtest_eval_vegas},
         load_text=lambda name: cloud_store.load_text(name, name),
         save_text=lambda name, text, force: cloud_store.save_text(name, text, name, force),
     )
