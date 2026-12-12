@@ -30,7 +30,7 @@ EDGE_BINS = [-np.inf, 0.0, 5.0, 10.0, 15.0, np.inf]
 EDGE_LABELS = ["Negative", "0-5", "5-10", "10-15", "Over 15"]
 PROB_BINS = [0.0, 50.0, 55.0, 60.0, 65.0, 70.0, 101.0]
 PROB_LABELS = ["<50%", "50-55%", "55-60%", "60-65%", "65-70%", "70%+"]
-RESULT_COLS = ["PROP_ID", "SIDE", "ODDS", "P_MODEL", "P_MARKET", "EDGE", "EV_PCT", "FLAG", "PIN_GAP", "VERDICT", "ERROR"]
+RESULT_COLS = ["PROP_ID", "SIDE", "ODDS", "P_MODEL", "P_MARKET", "EDGE", "EV_PCT", "FLAG", "PIN_GAP", "VERDICT", "ERROR", "VEGAS"]
 CHUNK_SAVE = 50
 
 
@@ -63,7 +63,8 @@ def evaluate_rows(props: pd.DataFrame, evaluate: Callable[[Mapping[str, Any]], D
             s = res["sides"]
             side = "Over" if s["Over"]["ev_pct"] >= s["Under"]["ev_pct"] else "Under"
             out.append({"PROP_ID": r["PROP_ID"], "SIDE": side, "ODDS": s[side]["odds"], "P_MODEL": s[side]["p_model"],
-                        "P_MARKET": s[side]["p_market"], "EDGE": s[side]["edge_pp"], "EV_PCT": s[side]["ev_pct"], "ERROR": ""})
+                        "P_MARKET": s[side]["p_market"], "EDGE": s[side]["edge_pp"], "EV_PCT": s[side]["ev_pct"], "ERROR": "",
+                        "VEGAS": 1 if res.get("vegas") else 0})
         if progress:
             progress(i + 1, total)
         if save and (i + 1) % CHUNK_SAVE == 0:
@@ -163,7 +164,7 @@ def log_loss_curve(y: np.ndarray, pm: np.ndarray, pk: np.ndarray) -> np.ndarray:
 def compare(results: Mapping[str, pd.DataFrame], props: pd.DataFrame) -> pd.DataFrame:
     """One row per variant on the props EVERY variant evaluated: PROPS, LOGLOSS_MARKET, LOGLOSS_MODEL, W_FIT, LOGLOSS_BEST,
     plus the model side's record at -160..-100 when its raw edge is 5+ points (WIN_%, NEEDED_%, ROI_%)."""
-    cols = ["VARIANT", "PROPS", "LOGLOSS_MARKET", "LOGLOSS_MODEL", "W_FIT", "LOGLOSS_BEST", "EDGE5_PICKS", "EDGE5_WIN_%",
+    cols = ["VARIANT", "PROPS", "VEGAS_%", "LOGLOSS_MARKET", "LOGLOSS_MODEL", "W_FIT", "LOGLOSS_BEST", "EDGE5_PICKS", "EDGE5_WIN_%",
             "EDGE5_NEEDED_%", "EDGE5_ROI_%"]
     ok = {k: v[v["ERROR"].fillna("").astype(str) == ""] for k, v in results.items() if v is not None and not v.empty}
     if not ok:
@@ -186,7 +187,9 @@ def compare(results: Mapping[str, pd.DataFrame], props: pd.DataFrame) -> pd.Data
         g = graded(d.drop(columns=["_A", "_L"]))
         e5 = g[g["ODDS_OK"] & (g["EDGE"] >= 5.0)]
         n5 = int(e5["WIN"].sum() + e5["LOSS"].sum())
-        rows.append({"VARIANT": name, "PROPS": int(len(d)), "LOGLOSS_MARKET": round(float(curve[0]), 4),
+        vg = pd.to_numeric(d["VEGAS"], errors="coerce") if "VEGAS" in d else pd.Series(dtype=float)
+        rows.append({"VARIANT": name, "PROPS": int(len(d)), "VEGAS_%": round(100.0 * float(vg.fillna(0).mean()), 1) if len(vg) else 0.0,
+                     "LOGLOSS_MARKET": round(float(curve[0]), 4),
                      "LOGLOSS_MODEL": round(float(curve[-1]), 4), "W_FIT": float(W_GRID[int(np.argmin(curve))]),
                      "LOGLOSS_BEST": round(float(curve.min()), 4), "EDGE5_PICKS": int(len(e5)),
                      "EDGE5_WIN_%": round(100.0 * e5["WIN"].sum() / n5, 1) if n5 else None,
