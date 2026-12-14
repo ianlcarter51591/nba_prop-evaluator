@@ -106,6 +106,26 @@ class TestRunner(unittest.TestCase):
         self.assertEqual(saved.spent, 2 + 3 * 20)
         self.assertEqual(rep2.games, 2)
 
+    def test_new_market_fetches_only_that_market(self) -> None:
+        api, store = FakeAPI(), ob.Store.empty()
+        self.run_once(api, store)
+        before = len(store.props)
+        saved = ob.Store.from_text(*store.to_text())
+        saved.log["MARKETS"] = np.nan                                             # a save from before MARKETS existed
+        self.assertEqual(saved.pending_games(["Points", "Rebounds"]).shape[0], 0)  # known from the saved props
+        rep = ob.run_batch(SPORT, saved, "k", date(2026, 10, 21), date(2026, 10, 22), ["Points", "3-Pointers Made"], 1000, 4000,
+                           lambda s: None, get=api)
+        self.assertEqual(rep.games, 3)
+        self.assertEqual(rep.spent, 3 * 10)                                       # 3-Pointers only, 10 credits a game
+        last = [p for u, p in api.calls if u.endswith("/odds")][-1]
+        self.assertEqual(last["markets"], "player_threes")
+        self.assertEqual(len(saved.props), before)                                # payload has no threes: nothing duplicated
+        self.assertEqual(saved.props["PROP_ID"].duplicated().sum(), 0)
+        self.assertEqual(saved.empty_games(), 0)
+        rep2 = ob.run_batch(SPORT, saved, "k", date(2026, 10, 21), date(2026, 10, 22), ["Points", "3-Pointers Made"], 1000, 4000,
+                            lambda s: None, get=api)
+        self.assertEqual((rep2.games, rep2.spent), (0, 0))                       # asked once = done, even with 0 props
+
     def test_total_cap(self) -> None:
         api, store = FakeAPI(), ob.Store.empty()
         rep = self.run_once(api, store, cap=30)
