@@ -356,8 +356,94 @@ def clv_summary(snaps: Optional[pd.DataFrame], date_col: str = "GAME_DATE", toda
     return pd.DataFrame(rows, columns=cols)
 
 
+PLACED_CLV_COLS = ["GAME_DATE", "PLAYER", "STAT", "SIDE", "YOUR_LINE", "YOUR_ODDS", "CLOSE_LINE", "CLOSE_ODDS", "CLV_EV_%", "BEAT",
+                   "RESULT", "CLV_STATUS"]
+
+
+def placed_clv(snaps: Optional[pd.DataFrame], date_col: str = "GAME_DATE", today: Optional[str] = None) -> pd.DataFrame:
+    """Your SOLO placed bets vs the close (the last DraftKings price a scan pulled before the game, AFTER you bet).
+
+    Your line = PLACED_LINE, or the snapshot LINE when no scan ran after the bet.  Same line: BEAT if your decimal odds beat the
+    close's on your side; CLV_EV_% = 100 * (close no-vig chance of your side * your decimal - 1).  Line moved: BEAT if it moved toward
+    you (Over: close line higher; Under: lower).  CLV_STATUS: Same line | Line moved | No close after bet | Line unknown | Not final.
+    """
+    if snaps is None or snaps.empty or "PLACED_KIND" not in snaps.columns:
+        return pd.DataFrame(columns=PLACED_CLV_COLS)
+    d = _ensure_close_cols(snaps[snaps["PLACED_KIND"].astype(str) == "Solo"].copy())
+    if d.empty:
+        return pd.DataFrame(columns=PLACED_CLV_COLS)
+    today = today or datetime.now().strftime("%Y-%m-%d")
+    side = d["PLACED_SIDE"].astype(str)
+    over = side.str.lower().isin(["over", "yes"])
+    placed_ts = pd.to_datetime(d["PLACED_TS"], errors="coerce")
+    seen_ts = pd.to_datetime(d["TS_ET"], errors="coerce")
+    close_ts = pd.to_datetime(d["CLOSE_TS"], errors="coerce")
+    pl = pd.to_numeric(d["PLACED_LINE"], errors="coerce") if "PLACED_LINE" in d else pd.Series(np.nan, index=d.index)
+    fallback = pd.to_numeric(d["LINE"], errors="coerce").where(seen_ts.notna() & placed_ts.notna() & (seen_ts <= placed_ts))
+    line = pl.fillna(fallback)
+    odds = pd.to_numeric(d["PLACED_ODDS"], errors="coerce")
+    cl = pd.to_numeric(d["CLOSE_LINE"], errors="coerce")
+    co, cu = pd.to_numeric(d["CLOSE_OVER"], errors="coerce"), pd.to_numeric(d["CLOSE_UNDER"], errors="coerce")
+    close_odds = pd.Series(np.where(over, co, cu), index=d.index)
+    after = cl.notna() & close_ts.notna() & placed_ts.notna() & (close_ts > placed_ts)
+    final = (d["STATUS"] == "Graded") | (d[date_col].astype(str) < today)
+    same = after & line.notna() & ((cl - line).abs() < 1e-9)
+    moved = after & line.notna() & ~same
+    io, iu = _implied(co), _implied(cu)
+    p_side = pd.Series(np.where(over, io / (io + iu), iu / (io + iu)), index=d.index)
+    dec, dec_close = _decimal_series(odds), _decimal_series(close_odds)
+    move = pd.Series(np.where(over, cl - line, line - cl), index=d.index)
+    beat = np.where(same, dec > dec_close, move > 0)
+    out = pd.DataFrame({
+        "GAME_DATE": d[date_col].astype(str), "PLAYER": d["PLAYER"], "STAT": d["STAT"], "SIDE": side, "YOUR_LINE": line,
+        "YOUR_ODDS": odds, "CLOSE_LINE": cl.where(after), "CLOSE_ODDS": close_odds.where(after),
+        "CLV_EV_%": np.where(same, (100.0 * (p_side * dec - 1.0)).round(1), np.nan),
+        "BEAT": np.where(same | moved, np.where(beat, "Y", "N"), ""),
+        "RESULT": d["SHOWN_RESULT"].where(d["SHOWN_SIDE"].astype(str) == side, ""),
+        "CLV_STATUS": np.select([~final, line.isna(), ~after, same], ["Not final", "Line unknown", "No close after bet", "Same line"],
+                                "Line moved"),
+    })
+    return out.sort_values("GAME_DATE", ascending=False)[PLACED_CLV_COLS]
+
+
+def render_placed_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAME_DATE", today: Optional[str] = None) -> None:
+    """🎯 Did I beat the close? Your placed bets vs the last scan before the game."""
+    st.markdown("#### 🎯 Did I beat the close? (your placed bets)")
+    t = placed_clv(snaps, date_col, today)
+    if t.empty:
+        st.caption("No placed solo bets yet. Mark bets with Place Bet and they show up here after their game.")
+        return
+    ok = t[t["BEAT"] != ""]
+    if ok.empty:
+        st.caption("None of your placed bets has a close taken AFTER you bet yet. A close is the last DraftKings price a scan pulls "
+                   "before the game, so run a scan after you bet and close to start time (the 6:15 scan works).")
+    else:
+        rate = 100.0 * (ok["BEAT"] == "Y").mean()
+        ev = pd.to_numeric(ok["CLV_EV_%"], errors="coerce")
+        good = rate > 50
+        (st.success if good else st.warning)(
+            f"You beat the close on {rate:.0f}% of {len(ok)} bets"
+            + (f" (average CLV {ev.mean():+.1f}% on same-line bets)" if ev.notna().any() else "")
+            + (". Beating the close more than half the time is the earliest sign of a real edge." if good else
+               ". The market didn't move your way more often than not, so no timing edge shows yet.")
+            + (" Under ~100 bets this is still noisy." if len(ok) < 100 else ""))
+    st.dataframe(t, use_container_width=True, hide_index=True)
+    st.caption("BEAT: same line = your price was better than the closing price on your side; line moved = the line moved toward your "
+               "side. CLV_EV_%: your bet's value at the closing fair price. 'No close after bet' = no scan ran between your bet and the "
+               "game; 'Line unknown' = an older bet whose line was overwritten by a later scan (new bets save it).")
+
+
 def render_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAME_DATE", today: Optional[str] = None) -> None:
-    """Snapshots-tab panel: does the market move toward the app's picks before the game?"""
+    """Snapshots-tab panel: 🎯 your placed bets vs the close, then whether the market moves toward the app's picks."""
+    try:
+        render_placed_clv(st, snaps, date_col, today)
+    except Exception as e:
+        st.caption(f"Placed-bet CLV unavailable ({str(e)[:80]}).")
+    _render_app_clv(st, snaps, date_col, today)
+
+
+def _render_app_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAME_DATE", today: Optional[str] = None) -> None:
+    """Does the market move toward the app's picks before the game?"""
     st.markdown("#### 📈 Closing-line value (did the market move toward the pick?)")
     t = clv_summary(snaps, date_col, today)
     if t.empty:
@@ -383,7 +469,7 @@ def render_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAME_DAT
 # ====================================================================================================
 
 BREAK_EVEN = 100.0 * 110.0 / 210.0
-FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Matchup: Over vs bottom-10 defense", "Matchup: Under vs top-5 defense", "Matchup ✅ fits the side", "Matchup ⚠️ against the side", "Verdict BET/STRONG + matchup ✅", "Verdict BET/STRONG + matchup ⚠️", "📊 Consensus agrees (3+ books)", "📊 Consensus disagrees (3+ books)", "📊 Consensus + Pinnacle both agree, minus odds", "Verdict BET/STRONG + consensus agrees", "Verdict BET/STRONG + consensus disagrees", "🚑 Teammate newly out since first scan", "🚑 Teammate newly out + Verdict BET/STRONG", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed bets: on the board", "Placed bets: off the board", "Placed parlay legs"]
+FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Checklist 5/6+ Unders", "Checklist 5/6+ Unders, -130 or better", "Checklist 5/6+ Overs", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Matchup: Over vs bottom-10 defense", "Matchup: Under vs top-5 defense", "Matchup ✅ fits the side", "Matchup ⚠️ against the side", "Verdict BET/STRONG + matchup ✅", "Verdict BET/STRONG + matchup ⚠️", "📊 Consensus agrees (3+ books)", "📊 Consensus disagrees (3+ books)", "📊 Consensus + Pinnacle both agree, minus odds", "Verdict BET/STRONG + consensus agrees", "Verdict BET/STRONG + consensus disagrees", "🚑 Teammate newly out since first scan", "🚑 Teammate newly out + Verdict BET/STRONG", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed bets: on the board", "Placed bets: off the board", "Placed parlay legs"]
 
 
 def _regrade(p: pd.DataFrame, side: pd.Series, price: Any) -> pd.DataFrame:
@@ -500,7 +586,7 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
         cal_ev = pd.Series(verdict.calibrated_ev(pm_side, pk_side, _shown_odds(d)), index=d.index)
         lv = verdict.column(d["SHOWN_SIDE"].astype(str), _shown_odds(d), d["PIN_FLAG"], gap, cal_ev, d["STAT"],
                             model_edge=edge)
-        return d[lv.isin([verdict.STRONG] if how.endswith("only") else [verdict.BET, verdict.STRONG, verdict.LEAN])]
+        return d[lv.isin([verdict.STRONG] if how.endswith("only") else [verdict.BET, verdict.STRONG, verdict.LEAN, verdict.UNDER])]
     if how in MATCHUP_FILTERS:
         if not {"DEF_RANK", "DEF_N", "SHOWN_SIDE"} <= set(d.columns):
             return d.iloc[0:0]
@@ -579,6 +665,13 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
         return d[tier.isin(["SHARP", "LEAN"])]
     if how == "SHARP only":
         return d[tier == "SHARP"]
+    if how.startswith("Checklist 5/6+"):
+        side = d["SHOWN_SIDE"].astype(str)
+        p = d[tier.isin(["SHARP", "LEAN"]) & side.eq("Over" if how.endswith("Overs") else "Under")]
+        if how.endswith("-130 or better"):
+            o = pd.to_numeric(_shown_odds(p), errors="coerce")
+            p = p[o.between(-130.0, -100.0)]
+        return p
     return d
 
 
@@ -668,7 +761,8 @@ def recent(snaps: pd.DataFrame, date_col: str, today: str, how: str = "All props
     return t
 
 
-ALL_TIME_GROUPS: Tuple[str, ...] = ("Placed bets", "Verdict: STRONG BET only", "Verdict: BET picks (current rule)",
+ALL_TIME_GROUPS: Tuple[str, ...] = ("Placed bets", "Checklist 5/6+ Unders, -130 or better", "Checklist 5/6+ Unders", "Checklist 5/6+ Overs",
+                                    "Verdict: STRONG BET only", "Verdict: BET picks (current rule)",
                                     "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "Placed parlay legs")
 
 
