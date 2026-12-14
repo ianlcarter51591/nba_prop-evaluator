@@ -7,6 +7,16 @@ import pandas as pd
 import verdict as v
 
 
+
+def setUpModule() -> None:          # these tests check the older Pinnacle rule (verdict.MODE = "pinnacle")
+    import verdict as _v
+    _v._SAVED_MODE, _v.MODE = _v.MODE, "pinnacle"
+
+
+def tearDownModule() -> None:
+    import verdict as _v
+    _v.MODE = getattr(_v, "_SAVED_MODE", "cost")
+
 class TestVerdict(unittest.TestCase):
     def test_levels(self):
         import verdict as _vd
