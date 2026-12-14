@@ -43,6 +43,7 @@ def _startup_problems() -> List[str]:
                        ("verdict", ("verdict", "column", "render")),
                        ("odds_backtest", ("Sport", "run_batch", "render")),
                        ("model_backtest", ("evaluate_rows", "with_verdicts", "render", "compare")),
+                       ("news_backtest", ("absences", "flag_props", "run", "render")),
                        ("live_refresh", ("find_event", "find_row", "movement")),
                        ("shadow_models", ("shrunk_pct", "makes_from_attempts", "summarize", "has_attempts", "has_shots",
                                           "usage_cv", "simulate_points", "compare", "render")),
@@ -83,6 +84,8 @@ import cloud_store
 import odds_credits
 import odds_backtest
 import model_backtest
+import anchor
+import news_backtest
 import pin_check
 import consensus
 import injury_watch
@@ -3188,6 +3191,46 @@ def _model_backtest_eval(row: Mapping[str, Any]) -> Dict[str, Any]:
                              as_of=day.isoformat())
 
 
+def _anchor_signals(player: str, stat_label: str, line: float, day: Any) -> Tuple[Dict[str, float], Optional[float]]:
+    """🧭 signals from games before `day` (no look-ahead) and the recent spread for the anchored projection."""
+    stat_col = STAT_COL.get(stat_label) or STAT_COL.get(str(stat_label).title())
+    logs, err = fetch_player_logs(str(player))
+    if err or logs is None or logs.empty or not stat_col:
+        return {k: np.nan for k in anchor.SIGNALS} | {"OVER_LEAN": 1.0}, None
+    logs = logs[logs["DATE"].astype(str) < str(day)[:10]]
+    played = logs[pd.to_numeric(logs["MINUTES"], errors="coerce").fillna(0) > 0]
+    return anchor.features(logs, stat_col, "MINUTES", float(line), str(day)[:10]), anchor.recent_sd(played, stat_col)
+
+
+def _anchor_backtest_signals(row: Mapping[str, Any]) -> Dict[str, float]:
+    return _anchor_signals(str(row["PLAYER"]), str(row["STAT"]), float(row["LINE"]), str(row["DAY"]))[0]
+
+
+def _anchor_fit() -> Optional[anchor.AnchorFit]:
+    """The saved 🧭 fit (session first, then the cloud copy)."""
+    ss = st.session_state
+    if "anchor_fit_NBA" not in ss:
+        ss["anchor_fit_NBA"] = anchor.AnchorFit.from_json(cloud_store.load_text("anchor_fit_nba.json", "anchor_fit_nba.json"))
+    return ss["anchor_fit_NBA"]
+
+
+def render_anchor_live(res: Dict[str, Any], ctx: Dict[str, Any]) -> None:
+    """🧭 Market-anchored line under the verdict: market chance (Pinnacle, else DraftKings) moved only by tested signals."""
+    try:
+        stat, line = str(ctx.get("stat", "")), float(ctx.get("line", 0.0))
+        over, under = float(ctx.get("over", -110)), float(ctx.get("under", -110))
+        a = pin_assessment(res, stat, line, over, under) or {}
+        side = (res.get("six_point") or {}).get("best") or res.get("best_side") or "Over"
+        p_side = pd.to_numeric(a.get("PIN_P_SIDE"), errors="coerce")
+        p_mkt = (p_side / 100.0 if side in ("Over", "Yes") else 1.0 - p_side / 100.0) if pd.notna(p_side) else float(anchor.novig_over(over, under)[0])
+        gd = ctx.get("game_date")
+        day = gd.isoformat() if hasattr(gd, "isoformat") else (str(gd) if gd else _today_et().isoformat())
+        feats, sd = _anchor_signals(str(res.get("player_name") or ctx.get("player", "")), stat, line, day)
+        anchor.render_live(st, anchor.anchored_view(_anchor_fit(), feats, p_mkt, over, under, line, sd))
+    except Exception as e:  # the panel is extra: never break Evaluate
+        st.caption(f"🧭 Market-anchored view unavailable ({e}).")
+
+
 def render_odds_backtest() -> None:
     """💰 Historical odds backtest (paid Odds API key), then 🧠 the model backtest on the same props (0 credits)."""
     odds_backtest.render(
@@ -3203,6 +3246,14 @@ def render_odds_backtest() -> None:
          "Core + opponent + Vegas": _model_backtest_eval_vegas},
         load_text=lambda name: cloud_store.load_text(name, name),
         save_text=lambda name, text, force: cloud_store.save_text(name, text, name, force),
+    )
+    anchor.render_fit(st, "NBA", store.props if store is not None else pd.DataFrame(), _anchor_backtest_signals,
+                      load_text=lambda name: cloud_store.load_text(name, name),
+                      save_text=lambda name, text, force: cloud_store.save_text(name, text, name, force),
+                      stamp=_today_et().isoformat())
+    news_backtest.render(
+        st, store.props if store is not None else pd.DataFrame(), load_league_games,
+        lambda: news_backtest.roster_frame(load_all_rosters(), dict(load_team_meta())),
     )
 
 
@@ -4071,6 +4122,7 @@ def main() -> None:
             render_verdict(ss["last_res"], ss["last_ctx"].get("stat", ""), ss["last_ctx"].get("line", 0.0),
                            ss["last_ctx"].get("over", -110), ss["last_ctx"].get("under", -110))
             render_pin_panel(ss["last_res"], ss["last_ctx"])
+            render_anchor_live(ss["last_res"], ss["last_ctx"])
             prop_review.render_blend_banner(st, ss["last_res"], _blend_info())
             _c = ss["last_res"].get("context") or {}
             if _c.get("from_game") and _c.get("opponent"):
