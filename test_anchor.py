@@ -45,12 +45,17 @@ class TestSignals(unittest.TestCase):
 
 
 class TestFit(unittest.TestCase):
+    def test_tiny_signal_rejected_as_luck(self) -> None:
+        af, tab, _r = an.fit(synthetic(n=900, real=0.03, seed=5), "NFL", "now", candidates=["L5_VS_LINE", "HIT_L10"])
+        self.assertEqual(af.signals, [])
+        self.assertFalse(tab["KEPT"].any() if not tab.empty else False)
+
     def test_keeps_real_signal_drops_noise(self) -> None:
         af, tab, rep = an.fit(synthetic(), "NFL", "now", candidates=["OVER_LEAN", "L5_VS_LINE", "HIT_L10", "USAGE_TREND"])
         self.assertIn("L5_VS_LINE", af.signals)
         self.assertNotIn("HIT_L10", af.signals)
         self.assertNotIn("USAGE_TREND", af.signals)
-        self.assertGreater(af.gain, 0)
+        self.assertGreater(af.gain, 2 * af.se)
         self.assertLess(af.anchored_ll, af.market_ll)
         self.assertGreater(af.beta[af.signals.index("L5_VS_LINE")], 0)
         bets = an.test_bets(rep["frame"], rep["pred"])
