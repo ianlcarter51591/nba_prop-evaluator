@@ -37,7 +37,7 @@ CREDITS_PER_LISTING = 1
 MIN_ODDS, MAX_ODDS = -160.0, -100.0    # the user's price rules
 GAP_BINS = [0.0, 1.0, 2.5, 5.0, np.inf]
 GAP_LABELS = ["Flat (<1)", "Agrees 1-2.5 (your rule)", "Big gap 2.5-5", "Huge gap >5"]
-LOG_COLS = ["KIND", "DAY", "EVENT_ID", "GAME", "COMMENCE", "COST", "STATUS", "AT"]
+LOG_COLS = ["KIND", "DAY", "EVENT_ID", "GAME", "COMMENCE", "COST", "STATUS", "AT", "MARKETS"]   # MARKETS: "|"-joined labels a game fetch asked for
 PROP_COLS = ["PROP_ID", "DAY", "EVENT_ID", "GAME", "PLAYER", "STAT", "LINE", "OVER", "UNDER", "PIN_LINE", "PIN_OVER", "PIN_UNDER",
              "PIN_STATUS", "PIN_P_OVER", "DK_P_OVER", "GAP_OVER", "FAV_SIDE", "GAP", "FAV_ODDS", "ACTUAL"]
 
@@ -140,6 +140,22 @@ def _implied(american: pd.Series) -> pd.Series:
     return pd.Series(np.where(a < 0, -a / (-a + 100.0), 100.0 / (a + 100.0)), index=a.index)
 
 
+DK_YES_HOLD = 1.20        # a Yes-only book (DraftKings anytime TD) prices the missing No with this much hold, like the live app
+SHARP_YES_HOLD = 1.06     # Pinnacle's hold when it posts Yes only
+
+
+def is_yes_market(stat: Any) -> bool:
+    """Yes/No markets (anytime TD scorer): the bet is Yes, graded as ACTUAL > 0.5."""
+    return "ANYTIME" in str(stat).upper()
+
+
+def estimated_no(yes: pd.Series, hold: Any) -> np.ndarray:
+    """American price for the missing No side: (1 - P(Yes)) x hold, capped at 95%."""
+    p_yes = _implied(pd.to_numeric(yes, errors="coerce")).to_numpy()
+    p_no = np.clip(np.maximum(1.0 - p_yes, 0.05) * np.asarray(hold, dtype=float), None, 0.95)
+    return np.round(np.where(p_no >= 0.5, -100.0 * p_no / (1.0 - p_no), 100.0 * (1.0 - p_no) / p_no))
+
+
 def outcomes(payload: Any, market_to_label: Mapping[str, str]) -> pd.DataFrame:
     """Payload -> one row per (BOOK, PLAYER, STAT, LINE) with OVER and UNDER prices; MAIN marks each book's main line."""
     data = payload.get("data", payload) if isinstance(payload, dict) else {}
@@ -152,14 +168,26 @@ def outcomes(payload: Any, market_to_label: Mapping[str, str]) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame(columns=cols)
     o = pd.DataFrame(rows)
-    o = o[o["SIDE"].isin(["Over", "Under"]) & (o["STAT"] != "") & (o["PLAYER"] != "")]
+    o = o[o["STAT"] != ""]
+    if o.empty:
+        return pd.DataFrame(columns=cols)
+    yes_no = o["SIDE"].isin(["Yes", "No"])                       # anytime TD: Yes = Over 0.5, No = Under 0.5
+    o["SIDE"] = o["SIDE"].replace({"Yes": "Over", "No": "Under"})
     o["LINE"] = pd.to_numeric(o["LINE"], errors="coerce")
+    o.loc[yes_no & o["LINE"].isna(), "LINE"] = 0.5
+    o = o[o["SIDE"].isin(["Over", "Under"]) & (o["STAT"] != "") & (o["PLAYER"] != "")]
     w = o.pivot_table(index=["BOOK", "PLAYER", "STAT", "LINE"], columns="SIDE", values="PRICE", aggfunc="first").reset_index()
     w.columns.name = None
     w = w.rename(columns={"Over": "OVER", "Under": "UNDER"})
     for c in ("OVER", "UNDER"):
         if c not in w:
             w[c] = np.nan
+    if w.empty:
+        return pd.DataFrame(columns=cols)
+    yes_only = (w["STAT"].map(is_yes_market).astype(bool) & w["OVER"].notna() & w["UNDER"].isna()).to_numpy()
+    juice = np.where(w["BOOK"].eq("draftkings"), DK_YES_HOLD, SHARP_YES_HOLD)
+    if yes_only.any():
+        w.loc[yes_only, "UNDER"] = estimated_no(w.loc[yes_only, "OVER"], juice[yes_only])
     w = w.dropna(subset=["OVER", "UNDER"])
     w["_BAL"] = (_implied(w["OVER"]) - _implied(w["UNDER"])).abs()
     w["MAIN"] = w.groupby(["BOOK", "PLAYER", "STAT"])["_BAL"].transform("min").eq(w["_BAL"])
@@ -217,11 +245,31 @@ class Store:
     def fetched_events(self) -> set:
         return set(self.log.loc[self.log["KIND"] == "game", "EVENT_ID"].astype(str))
 
-    def pending_games(self) -> pd.DataFrame:
-        """Listed games not fetched yet, oldest first."""
-        g = self.log[self.log["KIND"] == "found"]
-        g = g[~g["EVENT_ID"].astype(str).isin(self.fetched_events())]
-        return g.sort_values(["DAY", "COMMENCE"]).drop_duplicates("EVENT_ID")
+    def fetched_markets(self) -> Dict[str, set]:
+        """Markets already pulled per game: the MARKETS each fetch asked for, plus (older saves without MARKETS) the stats it saved."""
+        g = self.log[self.log["KIND"] == "game"]
+        asked = (g.assign(_M=g["MARKETS"].fillna("").astype(str).str.split("|")).explode("_M")
+                 .loc[lambda d: d["_M"] != "", ["EVENT_ID", "_M"]])
+        saved = self.props[["EVENT_ID", "STAT"]].rename(columns={"STAT": "_M"})
+        both = pd.concat([asked, saved], ignore_index=True).astype(str)
+        out: Dict[str, set] = {str(e): set() for e in g["EVENT_ID"].astype(str)}
+        for e, m in both.groupby("EVENT_ID")["_M"]:
+            out[str(e)] = set(m)
+        return out
+
+    def pending_games(self, labels: Optional[Sequence[str]] = None) -> pd.DataFrame:
+        """Listed games still missing any of `labels` (any fetch at all when None), oldest first; MISSING = labels to pull."""
+        g = self.log[self.log["KIND"] == "found"].sort_values(["DAY", "COMMENCE"]).drop_duplicates("EVENT_ID").copy()
+        have = self.fetched_markets()
+        want = list(labels or [])
+        g["MISSING"] = [tuple(l for l in want if l not in have.get(str(e), set())) if want else (() if str(e) in have else ("*",))
+                        for e in g["EVENT_ID"].astype(str)]
+        return g[g["MISSING"].map(len) > 0]
+
+    def empty_games(self) -> int:
+        """Games fetched that returned no DraftKings props at all."""
+        g = self.log[self.log["KIND"] == "game"]
+        return int(len(set(g["EVENT_ID"].astype(str)) - set(self.props["EVENT_ID"].astype(str))))
 
     def to_text(self) -> Tuple[str, str]:
         return self.log.to_csv(index=False), self.props.to_csv(index=False)
@@ -268,7 +316,6 @@ def run_batch(sport: Sport, store: Store, api_key: str, start: date, end: date, 
     """List unlisted days, then fetch unfetched games, oldest first, until the batch budget, the cap or the range runs out."""
     rep = BatchReport()
     get = get or http_get                     # looked up at call time (tests and retries can swap it)
-    game_cost = CREDITS_PER_MARKET * len(labels)
     if not labels:
         rep.stopped = "Pick at least one market."
         return rep
@@ -285,18 +332,19 @@ def run_batch(sport: Sport, store: Store, api_key: str, start: date, end: date, 
     days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
     try:
         while True:
-            pend = store.pending_games()
+            pend = store.pending_games(labels)
             pend = pend[pend["DAY"].astype(str).between(start.isoformat(), end.isoformat())]
             if not pend.empty:
                 g = pend.iloc[0]
-                if not room(game_cost):
+                need = list(g["MISSING"])              # only the markets this game doesn't have yet
+                if not room(CREDITS_PER_MARKET * len(need)):
                     break
                 if progress:
-                    progress(f"{g['DAY']} · {g['GAME']}")
-                body, cost, hdr = fetch_game(sport, str(g["EVENT_ID"]), str(g["COMMENCE"]), labels, api_key, get)
+                    progress(f"{g['DAY']} · {g['GAME']} · {', '.join(need)}")
+                body, cost, hdr = fetch_game(sport, str(g["EVENT_ID"]), str(g["COMMENCE"]), need, api_key, get)
                 if on_headers:
                     on_headers(hdr)
-                pairs = pair(outcomes(body, {v: k for k, v in sport.markets.items()}))
+                pairs = pair(outcomes(body, {sport.markets[l]: l for l in need}))      # only the markets asked for: no duplicates
                 pairs.insert(0, "GAME", g["GAME"])
                 pairs.insert(0, "EVENT_ID", str(g["EVENT_ID"]))
                 pairs.insert(0, "DAY", str(g["DAY"]))
@@ -304,7 +352,8 @@ def run_batch(sport: Sport, store: Store, api_key: str, start: date, end: date, 
                 pairs["ACTUAL"] = np.nan
                 store.props = pairs[PROP_COLS] if store.props.empty else pd.concat([store.props, pairs[PROP_COLS]], ignore_index=True)
                 store.log = _append(store.log, [{"KIND": "game", "DAY": str(g["DAY"]), "EVENT_ID": str(g["EVENT_ID"]), "GAME": g["GAME"],
-                                                 "COMMENCE": g["COMMENCE"], "COST": cost, "STATUS": f"{len(pairs)} props", "AT": _stamp()}],
+                                                 "COMMENCE": g["COMMENCE"], "COST": cost, "STATUS": f"{len(pairs)} props", "AT": _stamp(),
+                                                 "MARKETS": "|".join(need)}],
                                     LOG_COLS)
                 rep.spent, rep.games, rep.props = rep.spent + cost, rep.games + 1, rep.props + len(pairs)
                 save(store)
@@ -338,10 +387,12 @@ def run_batch(sport: Sport, store: Store, api_key: str, start: date, end: date, 
 
 
 def grade(store: Store, grade_fn: Callable[[pd.DataFrame], pd.Series], today: str, chunk_players: int = 20,
-          progress: Optional[Callable[[float, str], None]] = None) -> int:
-    """Fill ACTUAL for ungraded props on days before `today` with the app's grader, a few players at a time. Returns rows graded."""
+          progress: Optional[Callable[[float, str], None]] = None, errors: Optional[List[str]] = None) -> int:
+    """Fill ACTUAL for ungraded props on days before `today` with the app's grader, a few players at a time. Returns rows graded.
+    Props need a Pinnacle side, except Yes markets (anytime TD), which are graded as Yes bets either way. Grader errors go to `errors`."""
     p = store.props
-    due = p[p["ACTUAL"].isna() & (p["DAY"].astype(str) < today) & (p["FAV_SIDE"].astype(str) != "")]
+    priced = p["FAV_SIDE"].fillna("").astype(str).isin(["Over", "Under"]) | p["STAT"].map(is_yes_market)
+    due = p[p["ACTUAL"].isna() & (p["DAY"].astype(str) < today) & priced]
     players = list(dict.fromkeys(due["PLAYER"]))
     done = 0
     for i in range(0, len(players), max(1, chunk_players)):
@@ -349,8 +400,10 @@ def grade(store: Store, grade_fn: Callable[[pd.DataFrame], pd.Series], today: st
         part = due[due["PLAYER"].isin(names)][["PROP_ID", "PLAYER", "STAT", "DAY"]]
         try:
             act = pd.to_numeric(grade_fn(part), errors="coerce")
-        except Exception:
+        except Exception as e:  # one bad chunk must not stop the rest; say why
             act = pd.Series(dtype=float)
+            if errors is not None:
+                errors.append(f"{', '.join(map(str, names[:3]))}…: {type(e).__name__}: {e}")
         act = act.dropna()
         if len(act):
             idx = p["PROP_ID"].isin(act.index)
@@ -369,7 +422,7 @@ def results(props: pd.DataFrame) -> pd.DataFrame:
     d = props.copy()
     for c in ("LINE", "ACTUAL", "GAP", "FAV_ODDS"):
         d[c] = pd.to_numeric(d[c], errors="coerce")
-    d = d[d["ACTUAL"].notna() & d["GAP"].notna() & d["FAV_SIDE"].isin(["Over", "Under"])]
+    d = d[d["ACTUAL"].notna() & d["GAP"].notna() & d["FAV_SIDE"].isin(["Over", "Under"]) & ~d["STAT"].map(is_yes_market)]
     over = d["FAV_SIDE"].eq("Over")
     push = d["ACTUAL"].eq(d["LINE"])
     win = np.where(over, d["ACTUAL"] > d["LINE"], d["ACTUAL"] < d["LINE"]) & ~push
@@ -380,6 +433,32 @@ def results(props: pd.DataFrame) -> pd.DataFrame:
     d["NEED"] = 100.0 / dec
     d["GAP_BUCKET"] = pd.cut(d["GAP"], GAP_BINS, labels=GAP_LABELS, right=False)
     d["ODDS_OK"] = o.between(MIN_ODDS, MAX_ODDS)
+    return d
+
+
+TD_EV_BINS = [-np.inf, 0.0, 5.0, 10.0, np.inf]
+TD_EV_LABELS = ["Pinnacle says -EV", "0-5% +EV", "5-10% +EV", "10%+ +EV"]
+
+
+def td_results(props: pd.DataFrame) -> pd.DataFrame:
+    """Graded anytime-TD props, always the YES side at DraftKings' Yes price (the bet you can actually place).
+    PIN_EV_YES = Pinnacle's no-vig Yes chance x DraftKings' decimal Yes price - 1, in %; TD_BUCKET groups it."""
+    d = props[props["STAT"].map(is_yes_market)].copy()
+    for c in ("LINE", "ACTUAL", "OVER", "PIN_P_OVER"):
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    d = d[d["ACTUAL"].notna() & d["OVER"].notna()]
+    o = d["OVER"]
+    dec = np.where(o < 0, 1.0 + 100.0 / -o, 1.0 + o / 100.0)
+    win = d["ACTUAL"] > 0.5
+    d["WIN"], d["LOSS"], d["PUSH"] = win.astype(int), (~win).astype(int), 0
+    d["UNITS"] = np.where(win, dec - 1.0, -1.0)
+    d["NEED"] = 100.0 / dec
+    d["PIN_EV_YES"] = (d["PIN_P_OVER"] / 100.0 * dec - 1.0) * 100.0
+    d["TD_BUCKET"] = np.where(d["PIN_EV_YES"].isna(), "No Pinnacle price",
+                              pd.cut(d["PIN_EV_YES"], TD_EV_BINS, labels=TD_EV_LABELS, right=False).astype(str))
+    d["ALL"] = "Every DraftKings Yes"
+    d["PRICE_BAND"] = pd.cut(o, [-np.inf, -150, 100, 200, 350, np.inf],
+                             labels=["-150 or shorter", "-149 to +100", "+101 to +200", "+201 to +350", "+351 and longer"])
     return d
 
 
@@ -413,7 +492,13 @@ def report(props: pd.DataFrame) -> Dict[str, pd.DataFrame]:
         "stat": summary(agree, ["STAT", "GAP_BUCKET"]),
         "side": summary(agree, ["FAV_SIDE", "GAP_BUCKET"]),
         "all_odds": summary(d, ["GAP_BUCKET"]),
+        **_td_tables(td_results(props)),
     }
+
+
+def _td_tables(t: pd.DataFrame) -> Dict[str, pd.DataFrame]:
+    """Anytime-TD Yes tables: overall, by Pinnacle EV, by DraftKings price."""
+    return {"td_all": summary(t, ["ALL"]), "td_ev": summary(t, ["TD_BUCKET"]), "td_price": summary(t, ["PRICE_BAND"])}
 
 
 # --------------------------------------------------------------------------- page
@@ -457,10 +542,16 @@ def render(st: Any, sport: Sport, api_key: str, grade_fn: Callable[[pd.DataFrame
                 f"Batch done: {rep.games} games, {rep.props} props, {rep.spent} credits. {rep.stopped}")
         if b2.button("📝 Grade results", key=f"{key}_grade", disabled=store.props.empty):
             bar = st.progress(0.0, text="Fetching game logs…")
-            n = grade(store, grade_fn, today, progress=lambda f, m: bar.progress(f, text=m))
+            errs: List[str] = []
+            n = grade(store, grade_fn, today, progress=lambda f, m: bar.progress(f, text=m), errors=errs)
             bar.empty()
             save(store, True)
             st.success(f"Graded {n} props.")
+            if errs:
+                st.warning(f"{len(errs)} group(s) of players failed to grade. First errors:\n\n" + "\n\n".join(errs[:3]))
+            left = int((store.props["ACTUAL"].isna() & (store.props["DAY"].astype(str) < today)).sum())
+            if left:
+                st.caption(f"{left} props still ungraded (player not found in the game logs, didn't play, or no Pinnacle side).")
         if b3.checkbox("Allow reset", key=f"{key}_allow") and b3.button("🗑️ Reset data", key=f"{key}_reset"):
             st.session_state[key] = Store.empty()
             save(st.session_state[key], True)
@@ -471,11 +562,23 @@ def render(st: Any, sport: Sport, api_key: str, grade_fn: Callable[[pd.DataFrame
             st.info("No data yet. Set the dates and markets, then press ▶️ Run next batch.")
             return
         graded_n = int(pd.to_numeric(p["ACTUAL"], errors="coerce").notna().sum())
-        st.caption(f"{p['EVENT_ID'].nunique()} games · {len(p)} props · {int((p['FAV_SIDE'].astype(str) != '').sum())} with a Pinnacle "
-                   f"price · {graded_n} graded.")
+        found = int(store.log.loc[store.log["KIND"] == "found", "EVENT_ID"].nunique())
+        st.caption(f"{found} games listed · {p['EVENT_ID'].nunique()} with props · {store.empty_games()} returned no DraftKings props · "
+                   f"{len(p)} props · {int((p['FAV_SIDE'].astype(str) != '').sum())} with a Pinnacle price · {graded_n} graded.")
+        st.download_button("⬇️ Download call log (CSV)", store.log.to_csv(index=False), file_name=f"{sport.file}_log.csv",
+                           key=f"{key}_dl_log")
         tabs = report(p)
-        if tabs["gap"].empty:
+        if tabs["gap"].empty and tabs["td_all"].empty:
             st.info("Press 📝 Grade results once the games are over to see win % and ROI.")
+            return
+        if not tabs["td_all"].empty:
+            st.markdown("**🏈 Anytime TD: betting YES at DraftKings' price** (1 unit each)")
+            st.dataframe(tabs["td_all"], use_container_width=True, hide_index=True)
+            st.caption("By how good Pinnacle's price says DraftKings' Yes is (+EV = Pinnacle thinks the TD is likelier than DraftKings pays for)")
+            st.dataframe(tabs["td_ev"], use_container_width=True, hide_index=True)
+            st.caption("By DraftKings' Yes price")
+            st.dataframe(tabs["td_price"], use_container_width=True, hide_index=True)
+        if tabs["gap"].empty:
             return
         st.markdown("**By gap size** (side Pinnacle favors, DraftKings price −160 to −100, 1 unit each)")
         st.dataframe(tabs["gap"], use_container_width=True, hide_index=True)
