@@ -1625,13 +1625,16 @@ def _cv(x: np.ndarray) -> Optional[float]:
 
 def build_projection(cur_x: np.ndarray, cur_m: np.ndarray, pri_x: np.ndarray, pri_m: np.ndarray, opp_mult: float = 1.0,
                      n0_rate: float = N_PRIOR_RATE, n0_min: float = N_PRIOR_MIN,
-                     extra_min: float = 0.0, usage_mult: float = 1.0) -> Projection:
+                     extra_min: float = 0.0, usage_mult: float = 1.0, n_season: Optional[int] = None) -> Projection:
     """
-    rate    = (n*EWMA_rate + n0_rate*last_season_rate) / (n + n0_rate)
-    minutes = (n*EWMA_min  + n0_min *last_season_min ) / (n + n0_min)
+    rate    = (N*EWMA_rate + n0_rate*last_season_rate) / (N + n0_rate)
+    minutes = (N*EWMA_min  + n0_min *last_season_min ) / (N + n0_min)
     mu      = rate * (minutes + extra_min) * opp_mult * usage_mult;  spread = pooled CV * mu, widened for estimation uncertainty.
+    EWMA_* use the recent window (cur_x, last WINDOW games); N = ALL games played this season (n_season, Dec 14 fix: the window
+    used to cap N at WINDOW, so last season kept ~38-44% weight all year; the n0 weights were calibrated with N = games played).
     """
-    n = len(cur_x)
+    n_win = len(cur_x)
+    n = max(n_win, int(n_season or 0)) if n_win > 0 else 0
     has_prior = len(pri_x) > 0
     if n == 0 and not has_prior:
         raise ValueError("No usable games (current or prior season).")
@@ -1642,7 +1645,7 @@ def build_projection(cur_x: np.ndarray, cur_m: np.ndarray, pri_x: np.ndarray, pr
     pairs_rate: List[Tuple[float, float]] = []
     pairs_min: List[Tuple[float, float]] = []
     if n > 0:
-        w = ewma_weights(n)
+        w = ewma_weights(n_win)
         pairs_rate.append((float(n), float(np.sum(w * cur_x) / np.sum(w * cur_m))))
         pairs_min.append((float(n), float(np.sum(w * cur_m))))
     if r0 > 0:
@@ -1745,11 +1748,12 @@ def simulate_with_minutes(mu: float, proj_min: float, min_sd: float, cv_rate: fl
 
 
 def _shot_mean(col: str, cur: pd.DataFrame, pri: pd.DataFrame, proj: Projection, pw: Tuple[float, float], mult: float,
-               inj_out: Mapping[str, Any]) -> float:
+               inj_out: Mapping[str, Any], n_season: Optional[int] = None) -> float:
     """Projected attempts of one shot type at the main model's projected minutes (same weights, multipliers, injury shift)."""
     a = build_projection(cur[col].to_numpy(float), cur["MINUTES"].to_numpy(float), pri[col].to_numpy(float),
                          pri["MINUTES"].to_numpy(float), mult, *pw,
-                         extra_min=inj_out.get("minutes_extra", 0.0), usage_mult=inj_out.get("usage_mult", 1.0))
+                         extra_min=inj_out.get("minutes_extra", 0.0), usage_mult=inj_out.get("usage_mult", 1.0),
+                         n_season=n_season if n_season is not None else proj.n_current)
     return float(a.mu * proj.minutes / max(a.minutes, 1e-6))
 
 
@@ -1861,6 +1865,7 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
                 return {"error": f"No games for {player_name} before {as_of}."}
         logs = logs.assign(**{stat_col: pd.to_numeric(logs[stat_col], errors="coerce")}).dropna(subset=[stat_col])
         played = logs[logs["MINUTES"] > 0]
+        n_season = int((played["SEASON"] == "current").sum())        # every game this season counts toward last season's fade
         cur = played[played["SEASON"] == "current"].tail(WINDOW)
         pri = played[played["SEASON"] == "prior"]
 
@@ -1932,7 +1937,7 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
         proj = build_projection(cur[stat_col].to_numpy(float), cur["MINUTES"].to_numpy(float),
                                 pri[stat_col].to_numpy(float), pri["MINUTES"].to_numpy(float), opp_mult * b2b_mult * own_mult,
                                 *pw,
-                                extra_min=inj_out["minutes_extra"], usage_mult=inj_out["usage_mult"])
+                                extra_min=inj_out["minutes_extra"], usage_mult=inj_out["usage_mult"], n_season=n_season)
         proj, without_info = blend_without(proj, inj_out.get("key_out"), opp_mult * b2b_mult * own_mult)
         inj_out["without_blend"] = without_info
         count_stat = stat_col not in CONTINUOUS_STATS
