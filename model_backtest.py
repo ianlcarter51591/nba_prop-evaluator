@@ -72,7 +72,7 @@ def evaluate_rows(props: pd.DataFrame, evaluate: Callable[[Mapping[str, Any]], D
     return pd.DataFrame(out, columns=RESULT_COLS)
 
 
-def with_verdicts(model: pd.DataFrame, props: pd.DataFrame) -> pd.DataFrame:
+def with_verdicts(model: pd.DataFrame, props: pd.DataFrame, sport: str = "NBA") -> pd.DataFrame:
     """Model rows joined to their props, with FLAG, PIN_GAP and the rebuilt VERDICT."""
     m = model[model["ERROR"].fillna("").astype(str) == ""].drop(columns=["FLAG", "PIN_GAP", "VERDICT"], errors="ignore")
     keep = ["PROP_ID", "DAY", "GAME", "PLAYER", "STAT", "LINE", "OVER", "UNDER", "PIN_STATUS", "GAP_OVER", "ACTUAL"]
@@ -81,7 +81,7 @@ def with_verdicts(model: pd.DataFrame, props: pd.DataFrame) -> pd.DataFrame:
         return d.assign(FLAG=[], PIN_GAP=[], VERDICT=[])
     d["FLAG"], d["PIN_GAP"] = pin_flag(d["SIDE"], d["GAP_OVER"], d["PIN_STATUS"])
     d["CAL_EV"] = vd.calibrated_ev(d["P_MODEL"], d["P_MARKET"], d["ODDS"])
-    d["VERDICT"] = [vd.verdict(s, o, f, g, ce, st, "NBA", e)["level"]
+    d["VERDICT"] = [vd.verdict(s, o, f, g, ce, st, sport, e)["level"]
                     for s, o, f, g, ce, st, e in zip(d["SIDE"], d["ODDS"], d["FLAG"], d["PIN_GAP"], d["CAL_EV"], d["STAT"], d["EDGE"])]
     return d
 
@@ -224,7 +224,7 @@ def from_text(text: Optional[str]) -> pd.DataFrame:
 def render(st: Any, props: pd.DataFrame,
            evaluate: Union[Callable[[Mapping[str, Any]], Dict[str, Any]], Mapping[str, Callable[[Mapping[str, Any]], Dict[str, Any]]]],
            load_text: Callable[[str], Optional[str]], save_text: Callable[[str, str, bool], None],
-           name: str = "model_backtest_nba.csv") -> None:
+           name: str = "model_backtest_nba.csv", sport: str = "NBA") -> None:
     """🧠 Model backtest expander. `evaluate` is one evaluator or {variant name: evaluator}; variants are compared side by side."""
     variants: Dict[str, Callable[[Mapping[str, Any]], Dict[str, Any]]] = (
         dict(evaluate) if isinstance(evaluate, Mapping) else {"Core model": evaluate})
@@ -232,9 +232,9 @@ def render(st: Any, props: pd.DataFrame,
     base = name[:-4] if name.endswith(".csv") else name
     files = {n: file_for(n, i == 0, base) for i, n in enumerate(names)}
     with st.expander("🧠 Model backtest on those props (0 credits): does the model's edge beat DraftKings?", expanded=False):
-        st.caption("Runs your model on each saved historical prop using only game logs from BEFORE that game, then grades its side at "
-                   "DraftKings' price and rebuilds the verdict with the saved Pinnacle prices. Injury and Vegas adjustments are off "
-                   "(their data only exists as of today). Uses no Odds API credits.")
+        st.caption("Runs your model on each saved historical prop using only game logs from BEFORE that game (NFL: before that week), "
+                   "then grades its side at DraftKings' price and rebuilds the verdict with the saved Pinnacle prices. Adjustments whose "
+                   "data only exists as of today are off. Uses no Odds API credits.")
         if props is None or props.empty:
             st.info("Run the 💰 historical odds backtest first: this uses the props it saved.")
             return
@@ -279,7 +279,7 @@ def render(st: Any, props: pd.DataFrame,
                     st.caption("Fewer than 300 shared props: finish evaluating every version before trusting the comparison.")
         if res.empty:
             return
-        tabs = report(with_verdicts(res, props))
+        tabs = report(with_verdicts(res, props, sport))
         if tabs["verdict"].empty:
             st.info("No graded results yet.")
             return
@@ -293,7 +293,7 @@ def render(st: Any, props: pd.DataFrame,
         st.dataframe(tabs["stat"], use_container_width=True, hide_index=True)
         st.markdown("**Calibration** (does a 60% model pick win about 60%?)")
         st.dataframe(tabs["calibration"], use_container_width=True, hide_index=True)
-        st.download_button("⬇️ Download this version (CSV)", to_text(with_verdicts(res, props)),
+        st.download_button("⬇️ Download this version (CSV)", to_text(with_verdicts(res, props, sport)),
                            file_name=f"{files[pick][:-4]}_full.csv", key="mbt_dl")
         st.caption("A group has an edge only if WIN_% beats NEEDED_% over a few hundred picks. Calibration: if AVG_MODEL_% is far above "
                    "WIN_%, the model is overconfident and its edges are mostly noise.")
