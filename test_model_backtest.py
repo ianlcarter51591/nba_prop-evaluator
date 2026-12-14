@@ -32,6 +32,16 @@ def fake_eval(row: Mapping[str, Any]) -> Dict[str, Any]:
                       other: {"odds": row[other.upper()], "p_model": 100 - p, "p_market": 100 - mkt, "edge_pp": mkt - p, "ev_pct": -9.0}}}
 
 
+
+def setUpModule() -> None:          # these tests check the older Pinnacle rule (verdict.MODE = "pinnacle")
+    import verdict as _v
+    _v._SAVED_MODE, _v.MODE = _v.MODE, "pinnacle"
+
+
+def tearDownModule() -> None:
+    import verdict as _v
+    _v.MODE = getattr(_v, "_SAVED_MODE", "cost")
+
 class TestFlags(unittest.TestCase):
     def test_pin_flag(self) -> None:
         p = props()
