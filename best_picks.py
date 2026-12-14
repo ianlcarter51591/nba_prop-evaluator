@@ -565,7 +565,7 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
                      "Pinnacle's prices, which come with each board), or switch to All ranked picks.")
                     if filtered_view else "No prop clears the minimum edge right now. Lower it to see more.")
         else:
-            extra = {VIEW_PIN: ("PIN_EDGE",), VIEW_GAP: ("PIN_VS_DK", "FAVORS"), VIEW_PLUS: ("PIN_EV", "PIN_EDGE"), VIEW_INJ: ("INJ_EFFECT",), VIEW_CONS: ("CONS_GAP", "CONS_N")}.get(view_name, ())
+            extra = {VIEW_PIN: ("PIN_EDGE",), VIEW_GAP: ("PIN_VS_DK", "FAVORS"), VIEW_PLUS: ("PIN_EV", "PIN_EDGE"), VIEW_INJ: ("INJ_EFFECT",)}.get(view_name, ())
             if track_labels is not None:
                 try:
                     ranked = ranked.assign(TRACK=track_labels(ranked).to_numpy())
