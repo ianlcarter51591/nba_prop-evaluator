@@ -554,24 +554,9 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
                 st.dataframe(shown.set_index("PICK"), use_container_width=True)
             else:
                 _clickable_table(st, shown, ranked.head(top), open_pick)
-            st.caption("VERDICT: ✅ BET / ⭐ STRONG BET = Pinnacle agrees by 2.5 pts or less at minus odds (the rule that won 62% in your graded NBA "
-                       "props; ⭐ = the model also leans that way by 5-15 pts, the best group in NBA); 🟡 LEAN = NFL agrees picks, not proven yet; 🚫 FADE = this kind of pick has lost money, don't bet it (and don't flip sides); ⏸️ PASS = no Pinnacle price to judge. "
-                       "TRACK: ⭐ since 7:05 AM · 3/3 scans = it has held the top verdict on every scan since then; ↩️ = it dropped out and came back. "
-                       "BLEND_% = your model's chance blended with the market; EV_% = what a bet at DraftKings' price is worth at that chance. "
-                       "OPP_VS_POS: opponent and its rank vs this position for this stat (#1 = the TOUGHEST defense, #30 = the softest). "
-                       "DEF_TAG: 🛡️ Top 5 / Top 10 D or 🎯 Bottom 10 / Bottom 5 D for this stat; ✅ = the matchup fits the side (Over vs a bottom-10 "
-                       "D, Under vs a top-5 D), ⚠️ = it works against it (Over vs a top-10 D, Under vs a bottom-10 D). Still being tested: "
-                       "Snapshots → Daily results has a filter for each. PIN = Pinnacle cross-check for that side. "
-                       "CONSENSUS = the same check against up to 9 books at once (Pinnacle counted double), same 1 credit per market; "
-                       "tracking only, it doesn't change the verdict yet."
-                       + {VIEW_SHARP: " Showing every 5/6 and 6/6 prop with a top-third matchup" + (" and positive EV." if hide_neg else "."),
-                          VIEW_PIN: " PIN_EDGE = how many points more likely Pinnacle rates this side than DraftKings does (no-vig); "
-                                    "smallest first, since small-gap agrees picks are the ones that won in your graded props.",
-                          VIEW_PLUS: " PIN_EV = what a 1-unit bet at DraftKings' price is worth if Pinnacle's no-vig chance is right; "
-                                     "best value first. Tracking only.",
-                          VIEW_GAP: " PIN_VS_DK = Pinnacle's line vs DraftKings'. FAVORS = the side Pinnacle's line favors at DraftKings "
-                                    "(a higher Pinnacle line favors the Over); ✓ = it's also the side ranked. PICK and EV_% are for the ranked side."
-                          }.get(view_name, f" At most {per_game} pick(s) per game." if per_game else ""))
+            st.caption("VERDICT: ⛔ SKIP = every Over (DraftKings prices Overs about 10% against you) or an Under worse than -160. "
+                       "🟡 UNDER = the cheapest side (about -2% per bet): an entertainment bet at 1/4 unit, not an edge. The one positive-EV "
+                       "play is a BOOSTED parlay of Unders from different games (Parlay tab).")
             if star is not None:
                 picks = st.multiselect("⭐ Favorite picks for the Parlay tab", shown["PICK"].tolist(), key="bp_star_pick")
                 s1, s2 = st.columns(2)
