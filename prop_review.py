@@ -469,7 +469,7 @@ def _render_app_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAM
 # ====================================================================================================
 
 BREAK_EVEN = 100.0 * 110.0 / 210.0
-FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Checklist 5/6+ Unders", "Checklist 5/6+ Unders, -130 or better", "Checklist 5/6+ Overs", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Matchup: Over vs bottom-10 defense", "Matchup: Under vs top-5 defense", "Matchup ✅ fits the side", "Matchup ⚠️ against the side", "Verdict BET/STRONG + matchup ✅", "Verdict BET/STRONG + matchup ⚠️", "📊 Consensus agrees (3+ books)", "📊 Consensus disagrees (3+ books)", "📊 Consensus + Pinnacle both agree, minus odds", "Verdict BET/STRONG + consensus agrees", "Verdict BET/STRONG + consensus disagrees", "🚑 Teammate newly out since first scan", "🚑 Teammate newly out + Verdict BET/STRONG", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed bets: on the board", "Placed bets: off the board", "Placed parlay legs"]
+FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Checklist 5/6+ Unders", "Checklist 5/6+ Unders, -130 or better", "Checklist 5/6+ Overs", "🤝 Consensus Unders: 5/6+, books agree +1 to +5, -160 or better", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Matchup: Over vs bottom-10 defense", "Matchup: Under vs top-5 defense", "Matchup ✅ fits the side", "Matchup ⚠️ against the side", "Verdict BET/STRONG + matchup ✅", "Verdict BET/STRONG + matchup ⚠️", "📊 Consensus agrees (3+ books)", "📊 Consensus disagrees (3+ books)", "📊 Consensus + Pinnacle both agree, minus odds", "Verdict BET/STRONG + consensus agrees", "Verdict BET/STRONG + consensus disagrees", "🚑 Teammate newly out since first scan", "🚑 Teammate newly out + Verdict BET/STRONG", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed bets: on the board", "Placed bets: off the board", "Placed parlay legs"]
 
 
 def _regrade(p: pd.DataFrame, side: pd.Series, price: Any) -> pd.DataFrame:
@@ -552,6 +552,7 @@ PLUS_VALUE_EV = 1.0           # % value at DraftKings' price if Pinnacle's no-vi
 CONSENSUS_FILTERS = ("📊 Consensus agrees (3+ books)", "📊 Consensus disagrees (3+ books)", "📊 Consensus + Pinnacle both agree, minus odds",
                      "Verdict BET/STRONG + consensus agrees", "Verdict BET/STRONG + consensus disagrees")
 CONSENSUS_MIN_BOOKS = 3
+CONS_UNDERS = "🤝 Consensus Unders: 5/6+, books agree +1 to +5, -160 or better"
 INJURY_FILTERS = ("🚑 Teammate newly out since first scan", "🚑 Teammate newly out + Verdict BET/STRONG")
 
 
@@ -665,6 +666,16 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
         return d[tier.isin(["SHARP", "LEAN"])]
     if how == "SHARP only":
         return d[tier == "SHARP"]
+    if how == CONS_UNDERS:
+        if not {"CONS_P_OVER", "CONS_N", "SHOWN_SIDE", "OVER_ODDS", "UNDER_ODDS"} <= set(d.columns):
+            return d.iloc[0:0]
+        import consensus
+        under = d["SHOWN_SIDE"].astype(str).eq("Under")
+        c = consensus.side_columns(d, pd.Series("Under", index=d.index))
+        gap = pd.to_numeric(c["CONS_GAP"], errors="coerce")
+        enough = pd.to_numeric(d["CONS_N"], errors="coerce").fillna(0) >= 2
+        odds = pd.to_numeric(d["UNDER_ODDS"], errors="coerce")
+        return d[tier.isin(["SHARP", "LEAN"]) & under & enough & gap.between(1.0, 5.0) & (odds >= -160.0)]
     if how.startswith("Checklist 5/6+"):
         side = d["SHOWN_SIDE"].astype(str)
         p = d[tier.isin(["SHARP", "LEAN"]) & side.eq("Over" if how.endswith("Overs") else "Under")]
@@ -761,7 +772,7 @@ def recent(snaps: pd.DataFrame, date_col: str, today: str, how: str = "All props
     return t
 
 
-ALL_TIME_GROUPS: Tuple[str, ...] = ("Placed bets", "Checklist 5/6+ Unders, -130 or better", "Checklist 5/6+ Unders", "Checklist 5/6+ Overs",
+ALL_TIME_GROUPS: Tuple[str, ...] = ("Placed bets", "🤝 Consensus Unders: 5/6+, books agree +1 to +5, -160 or better", "Checklist 5/6+ Unders, -130 or better", "Checklist 5/6+ Unders", "Checklist 5/6+ Overs",
                                     "Verdict: STRONG BET only", "Verdict: BET picks (current rule)",
                                     "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "Placed parlay legs")
 
