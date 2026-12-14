@@ -1,5 +1,14 @@
 """
-One plain verdict per prop: BET / STRONG BET / FADE / PASS, from the rule your graded props support.
+One plain verdict per prop, from the rule your graded props support.
+
+DEC 14 UPDATE (both sports): MODE = "cost". Every edge test failed (model, Pinnacle gaps, game-log signals, new absences,
+stale lines), but one pattern held on thousands of bets: DraftKings prices OVERS far worse than UNDERS
+(NBA Points, 2,303 bets a side: Overs -10.3%, Unders -1.4%; all graded NBA Unders about -2%; NFL Overs -8%, Unders -4%).
+No price band or Pinnacle filter picked winning Unders (Pinnacle "+EV" Unders did worst, -7.6% on 788). So the verdict
+now only says what a bet is expected to COST:
+    ⛔ SKIP      every Over / Yes (about -10%), and Unders worse than MAX_FAV (your -160 rule)
+    🟡 UNDER     any other Under: about -2% expected, an entertainment bet at 1/4 unit, not an edge
+The positive-EV play is a BOOSTED multi-game parlay of Unders (parlay.boost_ev). MODE = "pinnacle" restores the old rule.
 
 DEC 11 UPDATE (NBA): the raw model edge is not an edge. A point-in-time backtest (1,771 props, Oct 20-Nov 4) and the live
 snapshots (6,756 props) both fit a model weight of ~0-5% in the market blend (log-loss: market 0.686-0.690, raw model
@@ -36,6 +45,10 @@ import pandas as pd
 RULE_GAP = 2.5
 BLEND_W = 0.05                    # model weight in the market blend (Dec 11 fit: 0.05 live, 0.00 backtest); the app updates it
 BET, STRONG, FADE, PASS, LEAN = "✅ BET", "⭐ STRONG BET", "🚫 FADE", "⏸️ PASS", "🟡 LEAN"
+SKIP, UNDER = "⛔ SKIP", "🟡 UNDER"
+MODE = "cost"                     # "cost" (Dec 14) or "pinnacle" (the older Pinnacle-agrees rule below)
+MAX_FAV = -160.0                  # your price rule: no Under worse than this
+COST = {"NBA": {"Over": "-10%", "Under": "-2%"}, "NFL": {"Over": "-8%", "Under": "-4%"}}
 # Per-sport rule. NBA: agrees gaps over 2.5 lost money. NFL (1,046 graded props, Nov 19-27): big agrees gaps did NOT lose
 # (+7% to +17%), so no cap; receiving-yards Overs lost 20% (148 picks), even with Pinnacle agreeing (-12%), so they always fade.
 RULES: Dict[str, Dict[str, Any]] = {
@@ -78,11 +91,31 @@ def _num(x: Any) -> Optional[float]:
     return v if np.isfinite(v) else None
 
 
+def cost_verdict(side: str, odds: Optional[float], sport: Optional[str] = None) -> Dict[str, str]:
+    """Dec 14 rule: what the bet is expected to cost (no edge is claimed)."""
+    sp = sport or SPORT
+    c = COST.get(sp, COST["NBA"])
+    if str(side) in ("Over", "Yes"):
+        return {"level": SKIP, "headline": f"{SKIP}: don't bet the {side}",
+                "why": f"DraftKings prices Overs much worse than Unders: every {sp} Over in your graded data averaged about {c['Over']} "
+                       f"per bet, vs about {c['Under']} for Unders. If you like this player, look at the Under or pass."}
+    if odds is not None and odds < MAX_FAV:
+        return {"level": SKIP, "headline": f"{SKIP}: price worse than {MAX_FAV:.0f}",
+                "why": f"{odds:+.0f} breaks your price rule (no worse than {MAX_FAV:.0f}): too much risked for too little."}
+    price = f" at {odds:+.0f}" if odds is not None else ""
+    return {"level": UNDER, "headline": f"{UNDER}: {side}{price}, 1/4 unit",
+            "why": f"Unders are the cheapest side at DraftKings: about {c['Under']} per bet on average, so this is an entertainment bet, "
+                   "not an edge. Keep it to 1/4 unit, max 2 per game, and skip it if injury news is pending. Best use: a leg in a BOOSTED "
+                   "parlay with Unders from other games."}
+
+
 def verdict(side: str, odds: Any, pin_flag: Any, pin_gap: Any, blend_ev: Any = None, stat: Any = None,
             sport: Optional[str] = None, model_edge: Any = None) -> Dict[str, str]:
     """{'level', 'headline', 'why'} for betting `side` at `odds` (see module docstring and RULES for the rule).
     `model_edge` = the model's chance minus DraftKings' no-vig chance for `side`, in points (sets STRONG / PASS in NBA)."""
     o, gap, ev, edge = _num(odds), _num(pin_gap), _num(blend_ev), _num(model_edge)
+    if MODE == "cost":
+        return cost_verdict(side, o, sport)
     flag = str(pin_flag or "").strip()
     rule = RULES.get(sport or SPORT, RULES["NBA"])
     bad = rule["fade"].get((str(stat or "").strip().upper(), str(side)))
@@ -159,5 +192,5 @@ def column(side: pd.Series, odds: pd.Series, pin_flag: pd.Series, pin_gap: pd.Se
 
 def render(st: Any, v: Mapping[str, str]) -> None:
     """The verdict box shown above an evaluation."""
-    show = getattr(st, {BET: "success", STRONG: "success", FADE: "error", LEAN: "info"}.get(v["level"], "warning"))
+    show = getattr(st, {BET: "success", STRONG: "success", FADE: "error", LEAN: "info", SKIP: "error", UNDER: "info"}.get(v["level"], "warning"))
     show(f"### {v['headline']}\n{v['why']}")
