@@ -54,7 +54,10 @@ SHARP_SIX = 5
 VIEW_ALL, VIEW_SHARP, VIEW_PIN, VIEW_GAP = "All ranked picks", "5/6 & 6/6 with a matchup edge", "Pinnacle agrees", "Pinnacle line differs"
 VIEW_PLUS = "Plus money: DK beats Pinnacle (tracking)"
 VIEW_INJ = "🚑 Teammate newly out (tracking)"
-VIEWS = [VIEW_ALL, VIEW_SHARP, VIEW_PIN, VIEW_GAP, VIEW_PLUS, VIEW_INJ]
+VIEW_CONS = "🤝 Consensus Unders"
+VIEWS = [VIEW_ALL, VIEW_CONS, VIEW_SHARP, VIEW_PIN, VIEW_GAP, VIEW_PLUS, VIEW_INJ]
+CONS_GAP_MIN, CONS_GAP_MAX = 1.0, 5.0     # other books rate the Under this many points likelier than DraftKings (Dec 14 scans: +4%, 472)
+CONS_MAX_FAV = -160.0
 PLUS_VALUE_EV = 1.0       # PIN_EV % a plus-money side needs to be listed (DraftKings pays 1%+ more than Pinnacle's fair price)
 GAP_MIN_LINE = 0.5            # Pinnacle's line at least this far from DraftKings' counts as a line gap
 MIN_EDGE_DEFAULT = 2.5         # points over DraftKings' no-vig chance: about what -110 needs to beat the juice (the blend shrinks edges)
@@ -201,6 +204,19 @@ def line_differs(rows: Sequence[Mapping[str, Any]], w_model: float = DEFAULT_WEI
         return r
     r = r[r["GAP_FAVORS"] != ""].assign(_A=lambda x: x["LINE_GAP"].abs())
     return r.sort_values(["_A", "GAP_MATCH", "SCORE"], ascending=[False, False, False]).drop(columns="_A").reset_index(drop=True)
+
+
+def consensus_unders(rows: Sequence[Mapping[str, Any]], w_model: float = DEFAULT_WEIGHT, w_blend: Optional[float] = None) -> pd.DataFrame:
+    """🤝 Unders scoring 5/6+ that the other books ALSO favor by CONS_GAP_MIN..CONS_GAP_MAX points, priced -160 or better; cheapest
+    (highest EV_%) first. In your scans (to Dec 13) consensus-favored Unders with a 1-5 point gap went 269-203, about +4% (not proven)."""
+    r = rank_picks(rows, w_model, -1e9, w_blend)
+    if r.empty:
+        return r
+    gap = pd.to_numeric(r["CONS_GAP"], errors="coerce")
+    keep = (r["SIDE"].astype(str).eq("Under") & (pd.to_numeric(r["SIX"], errors="coerce") >= 5)
+            & gap.between(CONS_GAP_MIN, CONS_GAP_MAX) & (pd.to_numeric(r["CONS_N"], errors="coerce") >= 2)
+            & (pd.to_numeric(r["ODDS"], errors="coerce") >= CONS_MAX_FAV))
+    return r[keep].sort_values(["EV_%", "SCORE"], ascending=[False, False]).reset_index(drop=True)
 
 
 def cap_per_game(ranked: pd.DataFrame, per_game: int) -> pd.DataFrame:
@@ -480,25 +496,26 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
         sharp, agrees, gaps = sharp_picks(rows, w, wb), pinnacle_agrees(rows, w, wb), line_differs(rows, w, wb)
         plusv = plus_value(rows, w, wb)
         injv = injury_new(rows, w, wb)
+        consv = cap_per_game(consensus_unders(rows, w, wb), per_game)
         if just_scanned and track is not None:
             try:                                  # every scanned prop, not just the shown ones, so a pick that drops out is seen
                 track(rank_picks(rows, w, -1e9, wb))
             except Exception as e:
                 st.caption(f"Couldn't update the STRONG tracker ({str(e)[:80]}).")
         if just_scanned and tag is not None:
-            listed = pd.concat([ranked.head(top), sharp, agrees, gaps, plusv, injv], ignore_index=True).drop_duplicates(["PLAYER", "STAT", "LINE", "GAME"], keep="first")
+            listed = pd.concat([ranked.head(top), sharp, agrees, gaps, plusv, injv, consv], ignore_index=True).drop_duplicates(["PLAYER", "STAT", "LINE", "GAME"], keep="first")
             try:
                 tag(listed)
             except Exception as e:
                 st.caption(f"Couldn't save this list for grading ({str(e)[:80]}).")
         n_hidden = 0
-        view_rows = {VIEW_SHARP: sharp, VIEW_PIN: agrees, VIEW_GAP: gaps, VIEW_PLUS: plusv, VIEW_INJ: injv}.get(view_name)
+        view_rows = {VIEW_SHARP: sharp, VIEW_PIN: agrees, VIEW_GAP: gaps, VIEW_PLUS: plusv, VIEW_INJ: injv, VIEW_CONS: consv}.get(view_name)
         n_big = n_plus = 0
         if hide_plus and view_rows is None:
             plus = plus_money(ranked)
             n_plus = int(plus.sum())
             ranked = ranked[~plus].reset_index(drop=True)
-        if view_rows is not None and hide_plus and view_name not in (VIEW_PLUS, VIEW_INJ):
+        if view_rows is not None and hide_plus and view_name not in (VIEW_PLUS, VIEW_INJ, VIEW_CONS):
             plus = plus_money(view_rows)
             n_plus = int(plus.sum())
             view_rows = view_rows[~plus].reset_index(drop=True)
@@ -514,7 +531,12 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
         what = {VIEW_SHARP: "are 5/6 or 6/6 with a top-third matchup", VIEW_PIN: "have Pinnacle agreeing with their side",
                 VIEW_GAP: "have a Pinnacle line half a point or more from DraftKings'",
                 VIEW_PLUS: f"are plus money with DraftKings paying {PLUS_VALUE_EV:g}%+ more than Pinnacle's fair price",
-                VIEW_INJ: "have a teammate (a regular) newly ruled out since your first scan today"}.get(view_name, "")
+                VIEW_INJ: "have a teammate (a regular) newly ruled out since your first scan today",
+                VIEW_CONS: f"are 5/6+ Unders that the other books also favor by {CONS_GAP_MIN:g} to {CONS_GAP_MAX:g} points, at -160 or better"}.get(view_name, "")
+        if view_name == VIEW_CONS:
+            st.info("🤝 Your best-supported Unders: the checklist (5/6+) and the rest of the market (FanDuel, BetMGM, Caesars, Pinnacle ...) both "
+                    "lean Under, by a modest 1-5 points. In your scans this group went 269-203, about +4%: promising, not proven. ¼ unit, max "
+                    "2 per game, check news. Graded in Snapshots → '🤝 Consensus Unders'.")
         if view_name == VIEW_INJ:
             st.info("🚑 Tracking only. When a regular is ruled out after your first scan, the model re-prices his teammates (more minutes / "
                     "usage); this lists them so you can check whether DraftKings has caught up. Bet only if the VERDICT still says BET / STRONG. "
@@ -543,7 +565,7 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
                      "Pinnacle's prices, which come with each board), or switch to All ranked picks.")
                     if filtered_view else "No prop clears the minimum edge right now. Lower it to see more.")
         else:
-            extra = {VIEW_PIN: ("PIN_EDGE",), VIEW_GAP: ("PIN_VS_DK", "FAVORS"), VIEW_PLUS: ("PIN_EV", "PIN_EDGE"), VIEW_INJ: ("INJ_EFFECT",)}.get(view_name, ())
+            extra = {VIEW_PIN: ("PIN_EDGE",), VIEW_GAP: ("PIN_VS_DK", "FAVORS"), VIEW_PLUS: ("PIN_EV", "PIN_EDGE"), VIEW_INJ: ("INJ_EFFECT",), VIEW_CONS: ("CONS_GAP", "CONS_N")}.get(view_name, ())
             if track_labels is not None:
                 try:
                     ranked = ranked.assign(TRACK=track_labels(ranked).to_numpy())
