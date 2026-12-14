@@ -32,6 +32,16 @@ def snaps(model_noise, n=800, seed=0, status="Graded"):
                          "PM_OVER": pk * 100, "PM_UNDER": (1 - pk) * 100})
 
 
+
+def setUpModule() -> None:          # these tests check the older Pinnacle rule (verdict.MODE = "pinnacle")
+    import verdict as _v
+    _v._SAVED_MODE, _v.MODE = _v.MODE, "pinnacle"
+
+
+def tearDownModule() -> None:
+    import verdict as _v
+    _v.MODE = getattr(_v, "_SAVED_MODE", "cost")
+
 class TestBlend(unittest.TestCase):
     def test_endpoints_and_scale(self):
         self.assertAlmostEqual(float(rv.blend(0.6, 0.5, 1.0)), 0.6)
