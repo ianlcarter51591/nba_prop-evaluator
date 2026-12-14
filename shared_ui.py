@@ -353,10 +353,12 @@ def render_parlay(st: Any, snaps: Optional[pd.DataFrame], save: Any = None, open
     render_mark_ticket(st, legs, snaps, save)
     p1, p2, p3 = st.columns(3)
     offered = _num(p1.number_input("Parlay odds offered, before any boost (0 = multiply the leg odds)", value=0, step=5, key="parlay_offered"), 0.0)
-    boost = _num(p2.number_input("Boost %", min_value=0.0, max_value=200.0, value=0.0, step=5.0, key="parlay_boost"), 0.0)
+    boost = _num(p2.number_input("🎁 Boost %", min_value=0.0, max_value=200.0, value=0.0, step=5.0, key="parlay_boost"), 0.0)
     rho = _num(p3.slider("Same-game correlation", -0.5, 0.8, 0.0, 0.05, key="parlay_rho"), 0.0)
+    use_market = st.checkbox("Price legs at the market's fair chance (recommended: your backtests found the market beats the model)",
+                             value=True, key="parlay_use_market")
     res = pl.evaluate([pl.Leg(l["label"], l["p_model"], l["odds"], l["p_market"], l["game"]) for l in legs],
-                      offered if abs(offered) >= 100 else None, boost, rho)
+                      offered if abs(offered) >= 100 else None, boost, rho, use_market)
     if "error" in res:
         st.warning(res["error"])
         return
@@ -365,14 +367,18 @@ def render_parlay(st: Any, snaps: Optional[pd.DataFrame], save: Any = None, open
                                (f"{res['p_joint'] * 100:.1f}%", f"{res['breakeven'] * 100:.1f}%", f"{res['ev_pct']:+.1f}%",
                                 _odds_text(res["boosted_american"]), _odds_text(res["fair_american"]))):
         col.metric(lab, value)
-    verdict = (f"**{res['verdict']}**: your legs hit together {res['p_joint'] * 100:.1f}% of the time by the model; the price needs "
+    verdict = (f"**{res['verdict']}**: your legs hit together {res['p_joint'] * 100:.1f}% of the time by {res.get('prob_source', 'the model')}; the price needs "
                f"{res['breakeven'] * 100:.1f}%. Suggested stake {res['kelly_pct']:.2f}% of bankroll (quarter Kelly, capped at 5%).")
     (st.success if res["verdict"] == "PLAY" else st.error)(verdict)
     notes = [f"Price used: {res['price_source']} ({_odds_text(res['base_american'])})" + (f", boosted {boost:g}% to {_odds_text(res['boosted_american'])}." if boost else ".")]
     if np.isfinite(res["p_market"]):
         notes.append(f"The market's own no-vig chance for these legs is {res['p_market'] * 100:.1f}%.")
     if res["same_game"]:
-        notes.append("Some legs share a game, so the answer depends on the correlation you set. The table shows how much.")
+        notes.append("Some legs share a game, so the answer depends on the correlation you set. The table shows how much. "
+                     "DraftKings prices same-game legs below the multiplied odds: a boost on legs from DIFFERENT games is the cleaner play.")
+    if res.get("over_legs"):
+        st.warning(f"⛔ Over leg(s): {', '.join(res['over_legs'])}. DraftKings Overs cost about 10% each in your data (Unders about 2%). "
+                   "Swap them for Unders from other games before using a boost.")
     st.caption(" ".join(notes))
     if res["same_game"] and not res["sensitivity"].empty:
         st.dataframe(res["sensitivity"].round(2), use_container_width=True, hide_index=True)
