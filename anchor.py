@@ -9,7 +9,8 @@ Fit      : Newton / IRLS on decided props (pushes dropped), y = 1 if ACTUAL > LI
 Validate : walk-forward by date. Game days are cut into FOLDS chronological blocks; train on blocks before k, test on block k.
            GAIN = market log-loss - anchored log-loss on the test props (per prop; > 0 means it beats the market).
 Select   : forward selection on GAIN. A signal stays only if it adds at least MIN_GAIN and its beta keeps the same sign in every
-           test fold. If nothing passes, the anchored chance IS the market's and every side is -EV at DraftKings (honest PASS).
+           test fold. Then the kept set must clear Z = GAIN / SE >= MIN_Z, SE = sd(per-prop log-loss saving) / sqrt(n),
+           or nothing is kept (a gain that small is indistinguishable from luck). If nothing passes, the anchored chance IS the market's and every side is -EV at DraftKings (honest PASS).
 Live     : p_anchor from the saved fit; EV per side at DraftKings' price; anchored projection mu = L + sigma * PhiInv(p_anchor).
 """
 from __future__ import annotations
@@ -26,6 +27,7 @@ import pandas as pd
 LAMBDA = 2.0                 # ridge penalty on standardized betas
 FOLDS = 5                    # chronological blocks (first is training only)
 MIN_GAIN = 0.0005            # log-loss gain per prop a signal must add out of sample
+MIN_Z = 2.0                  # ...and the whole set's gain must be at least 2 standard errors above 0 (not luck)
 CLIP = 3.0
 EPS = 1e-4
 
@@ -208,9 +210,13 @@ def walk_forward(d: pd.DataFrame, cols: Sequence[str], k: int = FOLDS, lam: floa
         pred[te] = _sig(off[te] + sc.transform(d[te], cols) @ b)
     te = np.isfinite(pred)
     if not te.any():
-        return {"n": 0, "market": np.nan, "anchored": np.nan, "gain": np.nan, "betas": betas, "pred": pred}
-    m, a = logloss(_sig(off[te]), y[te]), logloss(pred[te], y[te])
-    return {"n": int(te.sum()), "market": m, "anchored": a, "gain": m - a, "betas": betas, "pred": pred}
+        return {"n": 0, "market": np.nan, "anchored": np.nan, "gain": np.nan, "se": np.nan, "betas": betas, "pred": pred}
+    pm, pa = np.clip(_sig(off[te]), EPS, 1 - EPS), np.clip(pred[te], EPS, 1 - EPS)
+    ll = lambda p: -(y[te] * np.log(p) + (1 - y[te]) * np.log(1 - p))
+    diff = ll(pm) - ll(pa)                                                   # per-prop saving
+    se = float(np.std(diff, ddof=1) / np.sqrt(len(diff))) if len(diff) > 1 else np.nan
+    return {"n": int(te.sum()), "market": float(ll(pm).mean()), "anchored": float(ll(pa).mean()), "gain": float(diff.mean()),
+            "se": se, "betas": betas, "pred": pred}
 
 
 def _stable(betas: List[np.ndarray], j: int) -> bool:
@@ -229,6 +235,8 @@ class AnchorFit:
     n: int = 0
     test_n: int = 0
     gain: float = 0.0
+    se: float = float("nan")
+    z_rejected: float = float("nan")
     market_ll: float = float("nan")
     anchored_ll: float = float("nan")
     fitted_at: str = ""
@@ -299,10 +307,16 @@ def fit(feats: pd.DataFrame, sport: str, stamp: str = "", candidates: Optional[S
         return AnchorFit(sport=sport, n=len(d), fitted_at=stamp), pd.DataFrame(), {"n": 0}
     kept, tab = select(d, cands)
     wf = walk_forward(d, kept)
+    z = wf["gain"] / wf["se"] if kept and np.isfinite(wf.get("se", np.nan)) and wf["se"] > 0 else 0.0
+    if kept and z < MIN_Z:                                                     # too small to tell from luck: keep nothing
+        tab = tab.assign(KEPT=False)
+        kept = []
+        wf = {**walk_forward(d, kept), "rejected_z": z}
     sc = Scaler.fit(d, kept)
     b = fit_offset(sc.transform(d, kept), d["Y"].to_numpy(float), d["OFF"].to_numpy(float))
     af = AnchorFit(sport=sport, signals=list(kept), beta=[float(v) for v in b], mean={c: sc.mean[c] for c in kept},
                    sd={c: sc.sd[c] for c in kept}, n=len(d), test_n=wf["n"], gain=float(wf["gain"]) if kept else 0.0,
+                   se=float(wf.get("se", np.nan)), z_rejected=float(wf.get("rejected_z", np.nan)),
                    market_ll=float(wf["market"]), anchored_ll=float(wf["anchored"]), fitted_at=stamp)
     return af, tab, {**wf, "frame": d}
 
@@ -416,7 +430,10 @@ def render_fit(st: Any, sport: str, props: pd.DataFrame, feature_fn: Callable[[M
         st.markdown(f"**Out-of-sample test** ({af.test_n} props on later days): market log-loss **{af.market_ll:.4f}** vs "
                     f"anchored **{af.anchored_ll:.4f}** (lower is better).")
         if af.active:
-            st.success(f"✅ Kept: {', '.join(af.signals)}. These now adjust the live 🧭 view.")
+            st.success(f"✅ Kept: {', '.join(af.signals)} (gain {af.gain:.4f} ± {af.se:.4f} per prop). These now adjust the live 🧭 view.")
+        elif np.isfinite(af.z_rejected):
+            st.warning(f"A signal set improved the test a little (z = {af.z_rejected:.1f}), but under {MIN_Z:g} standard errors: too small "
+                       "to tell from luck, so nothing is kept. The live 🧭 view equals the market (PASS).")
         else:
             st.warning("No signal beat the market out of sample. The live 🧭 view will equal the market, so it will say PASS: "
                        "nothing in these signals is something DraftKings hasn't already priced.")
