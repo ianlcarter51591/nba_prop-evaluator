@@ -13,6 +13,9 @@ Same-game legs are NOT independent. They are joined with a Gaussian copula: draw
 Boost: a "+30% parlay boost" multiplies the PROFIT, so payout_decimal = 1 + (d_offered - 1) * (1 + boost).
 EV per unit staked = P * (payout_decimal - 1) - (1 - P).   Break-even probability = 1 / payout_decimal.
 Kelly fraction = (b*P - (1 - P)) / b with b = payout_decimal - 1; the apps stake a quarter of it, capped at 5%.
+Leg chance (Dec 14): the MARKET's no-vig chance by default (use_market=True), because every backtest found the market beats the
+model. Then an unboosted parlay of Unders costs about the sum of the leg vigs, and a boost on legs from DIFFERENT games is what
+turns it positive:  EV = prod(p_i) * (1 + boost * (prod(d_i) - 1)) - 1.  Over legs cost about 10% each at DraftKings.
 """
 from __future__ import annotations
 
@@ -81,11 +84,21 @@ def joint_probability(p: Sequence[float], corr: np.ndarray, n_sims: int = N_SIMS
     return float(np.mean(np.all(z < thresh, axis=1)))
 
 
-def evaluate(legs: Sequence[Leg], offered_odds: Optional[float] = None, boost_pct: float = 0.0, rho: float = 0.0) -> Dict[str, Any]:
-    """Price a parlay. `offered_odds`: the book's parlay price before any boost (None = product of the leg prices)."""
+def _ok_p(x: Optional[float]) -> bool:
+    return x is not None and np.isfinite(float(x)) and 0.0 < float(x) < 1.0
+
+
+def evaluate(legs: Sequence[Leg], offered_odds: Optional[float] = None, boost_pct: float = 0.0, rho: float = 0.0,
+             use_market: bool = True) -> Dict[str, Any]:
+    """Price a parlay. `offered_odds`: the book's parlay price before any boost (None = product of the leg prices).
+    `use_market`: each leg's chance is the market's no-vig chance when known (else the model's / your own)."""
     if not legs:
         return {"error": "Add at least one leg."}
-    p = np.array([l.p_model for l in legs], dtype=float)
+    from_market = [bool(use_market and _ok_p(l.p_market)) for l in legs]
+    p = np.array([l.p_market if m else l.p_model for l, m in zip(legs, from_market)], dtype=float)
+    source = "the market's fair chance" if all(from_market) else "the model / your chance" if not any(from_market) else \
+        "the market's fair chance (your chance where the market is unknown)"
+    overs = [l.label for l in legs if " over " in f" {str(l.label).lower()} " or " yes " in f" {str(l.label).lower()} "]
     if np.any(~np.isfinite(p)) or np.any((p <= 0) | (p >= 1)):
         return {"error": "Every leg needs a model probability between 0 and 100%."}
     games = [l.game for l in legs]
@@ -119,7 +132,7 @@ def evaluate(legs: Sequence[Leg], offered_odds: Optional[float] = None, boost_pc
         "p_joint": p_joint, "p_independent": p_indep, "p_market": p_market, "breakeven": 1.0 / payout,
         "fair_american": to_american(1.0 / p_joint) if p_joint > 0 else float("nan"),
         "ev_pct": ev * 100.0, "kelly_pct": min(kelly * KELLY_FRACTION, KELLY_CAP) * 100.0,
-        "verdict": "PLAY" if ev > 0 else "PASS", "sensitivity": sens,
+        "verdict": "PLAY" if ev > 0 else "PASS", "sensitivity": sens, "prob_source": source, "over_legs": overs,
         "legs": pd.DataFrame([{"LEG": l.label, "GAME": l.game, "MODEL_%": l.p_model * 100.0,
                                "MARKET_%": l.p_market * 100.0 if l.p_market is not None else np.nan, "ODDS": l.odds} for l in legs]),
     }
