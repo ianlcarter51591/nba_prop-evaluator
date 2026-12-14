@@ -3215,6 +3215,19 @@ def _anchor_fit() -> Optional[anchor.AnchorFit]:
     return ss["anchor_fit_NBA"]
 
 
+def render_books_panel(res: Dict[str, Any], ctx: Mapping[str, Any]) -> None:
+    """📊 Every other book's line and price for this prop plus the consensus fair odds (from the last board fetch: 0 credits)."""
+    ss = st.session_state
+    try:
+        stat = str(ctx.get("stat", ""))
+        if str(ss.get("pin_stat", "")).upper() != stat.upper():
+            return
+        consensus.render_books(st, ss.get("cons_summary"), str(res.get("player_name") or ctx.get("player", "")), float(ctx.get("line", 0.0)),
+                               float(ctx.get("over", -110)), float(ctx.get("under", -110)), stat=stat)
+    except Exception as e:  # the panel is extra: never break Evaluate
+        st.caption(f"📊 Other books unavailable ({e}).")
+
+
 def render_anchor_live(res: Dict[str, Any], ctx: Dict[str, Any]) -> None:
     """🧭 Market-anchored line under the verdict: market chance (Pinnacle, else DraftKings) moved only by tested signals."""
     try:
@@ -4128,6 +4141,7 @@ def main() -> None:
                            ss["last_ctx"].get("over", -110), ss["last_ctx"].get("under", -110))
             render_pin_panel(ss["last_res"], ss["last_ctx"])
             render_anchor_live(ss["last_res"], ss["last_ctx"])
+            render_books_panel(ss["last_res"], ss["last_ctx"])
             prop_review.render_blend_banner(st, ss["last_res"], _blend_info())
             _c = ss["last_res"].get("context") or {}
             if _c.get("from_game") and _c.get("opponent"):
