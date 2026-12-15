@@ -119,12 +119,16 @@ def mark_placed(snaps: Optional[pd.DataFrame], snap_id: str, side: str, odds: An
     for c in ("PLACED_KIND", "PLACED_SIDE", "PLACED_TS", "PLACED_RULES"):
         if c not in d.columns:
             d[c] = ""
-    if "PLACED_ODDS" not in d.columns:
-        d["PLACED_ODDS"] = np.nan
+    for c in ("PLACED_ODDS", "PLACED_LINE"):
+        if c not in d.columns:
+            d[c] = np.nan
     on = d["SNAP_ID"] == snap_id
     price = pd.to_numeric(pd.Series([odds]), errors="coerce").iloc[0]
     d.loc[on, ["PLACED_KIND", "PLACED_SIDE", "PLACED_TS", "PLACED_RULES"]] = [kind, side, ts, rules]
     d.loc[on, "PLACED_ODDS"] = price
+    # the line you bet: later scans overwrite LINE, so keep a copy (blank when the bet is removed)
+    line = pd.to_numeric(d.loc[on, "LINE"], errors="coerce") if "LINE" in d.columns else np.nan
+    d.loc[on, "PLACED_LINE"] = line if kind else np.nan
     return d
 
 
