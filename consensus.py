@@ -162,6 +162,7 @@ def book_table(books: Optional[pd.DataFrame], name: str, dk_line: float, dk_over
     if hit.empty:
         return pd.DataFrame(columns=cols)
     hit = hit.assign(_D=(pd.to_numeric(hit["Line"], errors="coerce") - float(dk_line)).abs()).sort_values(["_D", "Book"])
+    hit = hit.drop_duplicates("Book", keep="first")          # one row per book: its line nearest DraftKings' (drops alt-line ladders)
     lines = pd.to_numeric(hit["Line"], errors="coerce").to_numpy(dtype=float)
     q = np.array([pin_check.novig_over(o, u) for o, u in zip(hit["Over"], hit["Under"])], dtype=float)
     at_dk = np.array([qq if abs(ln - float(dk_line)) < 1e-9 else pin_check.convert_over(qq, ln, float(dk_line), stat)
