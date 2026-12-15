@@ -111,6 +111,9 @@ def _poisson_over(lam: float, line: float) -> float:
     return max(0.0, 1.0 - cdf)
 
 
+POINTS_VAR_RATIO = 2.2     # NBA points: variance about 2.2x the mean for low scorers (sd ~3.9 at 7 ppg)
+
+
 def convert_over(p_over: float, pin_line: float, dk_line: float, stat: Optional[str] = None) -> float:
     """Pinnacle's Over chance moved from its line to DraftKings' line (nan when the lines are too far apart to trust)."""
     if not (0.0 < p_over < 1.0) or abs(dk_line - pin_line) > max(2.0, 0.15 * abs(pin_line)):
@@ -122,6 +125,8 @@ def convert_over(p_over: float, pin_line: float, dk_line: float, stat: Optional[
             lo, hi = (mid, hi) if _poisson_over(mid, pin_line) < p_over else (lo, mid)
         return _poisson_over(0.5 * (lo + hi), dk_line)
     sigma = max(stat_cv(stat) * max(pin_line, 1.0), 0.5)
+    if any(w in str(stat or "").upper() for w in ("POINTS", "PTS")):     # Dec 15: points come in 2s and 3s, so low lines spread wider
+        sigma = max(sigma, float(np.sqrt(POINTS_VAR_RATIO * max(pin_line, 1.0))))     # than CV x line (var ~ 2.2 x mean)
     mu = pin_line + sigma * _phi_inv(p_over)
     return 1.0 - _phi((dk_line - mu) / sigma)
 
