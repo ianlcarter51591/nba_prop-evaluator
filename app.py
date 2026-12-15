@@ -86,6 +86,7 @@ import odds_backtest
 import model_backtest
 import anchor
 import stale_backtest
+import recent_form
 import news_backtest
 import pin_check
 import consensus
@@ -1964,6 +1965,12 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
                                            float(line), s_sd, s_est)
             except Exception:
                 shadow = None
+        three_volume = None
+        if stat_col == shadow_models.THREES:
+            try:                                  # recent attempts x shrunk 3P% (feeds the verdict's 3PM Under volume guard)
+                three_volume = shadow_models.three_volume(cur, _shot_pct(played, pri, "3-POINTERS MADE", "3PA", "3")[0], float(line))
+            except Exception:
+                three_volume = None
         threes_model = points_model = None
         live = {shadow_models.THREES: THREES_SHOT_MODEL, shadow_models.POINTS: POINTS_SHOT_MODEL}.get(stat_col, False)
         if live and shadow and "_draws" in shadow:
@@ -2061,7 +2068,7 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
             "days_rest": days_rest, "warnings": warnings, "mu": proj.mu, "sides": sides,
             "context_checks": context_checks, "this_season": this_season, "six_point": six,
             "role_shift": {"auto": shift, "manual": manual_role, "weights": pw} if role_note else None,
-            "shadow": shadow, "rank_note": rank_note, "threes_model": threes_model, "points_model": points_model,
+            "shadow": shadow, "three_volume": three_volume, "rank_note": rank_note, "threes_model": threes_model, "points_model": points_model,
             "rookie": rookie, "recent5": recent5, "season_avg": season_avg,
             "prior_share": {"rate": proj.share_rate, "minutes": proj.share_min},
             "own_b2b": {"status": own_state, "mult": own_mult, "calibrated": bool(b2b_effects)},
@@ -3220,6 +3227,20 @@ def _anchor_fit() -> Optional[anchor.AnchorFit]:
     return ss["anchor_fit_NBA"]
 
 
+def render_recent_form(res: Dict[str, Any], ctx: Mapping[str, Any]) -> None:
+    """📏 Last-5 median / mean and Under (or Over) count for this line, this season's games only. Context, not a verdict input."""
+    try:
+        stat_col = STAT_COL.get(str(ctx.get("stat", "")))
+        logs, err = fetch_player_logs(str(res.get("player_name") or ctx.get("player", "")))
+        if err or logs is None or logs.empty or not stat_col or stat_col not in logs:
+            return
+        cur = logs[(logs["SEASON"] == "current") & (pd.to_numeric(logs["MINUTES"], errors="coerce").fillna(0) > 0)]
+        side = (res.get("six_point") or {}).get("best") or res.get("best_side") or "Under"
+        recent_form.render(st, cur[stat_col].to_numpy(float), float(ctx.get("line", 0.0)), str(side))
+    except Exception:
+        return
+
+
 def render_books_panel(res: Dict[str, Any], ctx: Mapping[str, Any]) -> None:
     """📊 Every other book's line and price for this prop plus the consensus fair odds (from the last board fetch: 0 credits)."""
     ss = st.session_state
@@ -3592,8 +3613,13 @@ def render_verdict(res: Dict[str, Any], stat: str, line: float, over: float, und
         edge = float(s.get("p_model")) - float(s.get("p_market"))
     except (TypeError, ValueError):
         edge = None
+    vol = res.get("three_volume") or {}
     verdict.render(st, verdict.verdict(side, over if side in ("Over", "Yes") else under, a.get("FLAG"), a.get("GAP_PP"), ev, stat,
-                                       model_edge=edge))
+                                       model_edge=edge, volume_p_over=vol.get("p_over")))
+    if vol:
+        st.caption(f"🎯 3-point volume: {vol['att_recent']:.1f} attempts over his last {int(vol['games'])} games × {vol['pct']:.0f}% "
+                   f"= {vol['exp_makes']:.1f} expected makes → Over {line:g} about {vol['p_over']:.0f}% "
+                   f"(Unders are skipped at {verdict.VOL_SKIP_P:g}%+).")
 
 
 def render_pin_panel(res: Dict[str, Any], ctx: Dict[str, Any]) -> None:
@@ -3958,6 +3984,7 @@ def main() -> None:
         verdict.BLEND_W = float(_blend_info()["w"])   # calibrated model weight for every verdict (see verdict.py, Dec 11 update)
     except Exception:
         pass
+    verdict.render_mode_switch(st)                 # 👀 Observe (default) / 🛡️ Strict: sets the rule for every verdict below
     for key, default in (("player", "Jayson Tatum"), ("stat", STATS[0]), ("line", 26.5), ("over", -110),
                          ("under", -110), ("opp", AUTO_OPP), ("board_teams", []), ("editor_ver", 0), ("game_date", _today_et()),
                          ("adj_inj", True), ("adj_opp", True), ("adj_absorb", 1.0), ("adj_out", ""), ("adj_q", ""), ("adj_in", ""),
@@ -4146,6 +4173,7 @@ def main() -> None:
                            ss["last_ctx"].get("over", -110), ss["last_ctx"].get("under", -110))
             render_pin_panel(ss["last_res"], ss["last_ctx"])
             render_anchor_live(ss["last_res"], ss["last_ctx"])
+            render_recent_form(ss["last_res"], ss["last_ctx"])
             render_books_panel(ss["last_res"], ss["last_ctx"])
             prop_review.render_blend_banner(st, ss["last_res"], _blend_info())
             _c = ss["last_res"].get("context") or {}
