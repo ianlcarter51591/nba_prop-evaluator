@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Mapping, Optional, Tuple
 
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -156,3 +158,30 @@ def render(st: Any, snaps: pd.DataFrame) -> None:
     if not shown:
         st.caption("Collecting: every Points and 3-Pointers Made evaluation now also saves a shot-based projection "
                    "(attempts × make %). The comparison appears once those props are graded.")
+
+
+VOLUME_GAMES = 5          # recent games for the 3-point attempt rate
+
+
+def poisson_p_over(lam: float, line: float) -> float:
+    """P(X > line) for X ~ Poisson(lam): 1 - sum_{k=0}^{floor(line)} e^-lam lam^k / k!  (vectorised over k)."""
+    if not np.isfinite(lam) or lam <= 0:
+        return 0.0
+    k = np.arange(0, int(np.floor(line)) + 1, dtype=float)
+    log_pmf = -lam + k * np.log(lam) - np.array([math.lgamma(x + 1.0) for x in k])
+    return float(np.clip(1.0 - np.exp(log_pmf).sum(), 0.0, 1.0))
+
+
+def three_volume(cur: pd.DataFrame, pct: float, line: float, games: int = VOLUME_GAMES) -> Optional[Dict[str, float]]:
+    """Recent-volume check for 3-Pointers Made: attempts over his last `games` games this season x shrunk 3P% = expected makes,
+    P(over the line) from Poisson. None when the logs have no 3PA column or fewer than 3 recent games."""
+    if "3PA" not in cur.columns or not np.isfinite(pct):
+        return None
+    att = pd.to_numeric(cur["3PA"], errors="coerce").dropna().to_numpy(float)[-int(games):]
+    if len(att) < 3:
+        return None
+    a = float(att.mean())
+    lam = a * float(pct)
+    return {"att_recent": a, "games": float(len(att)), "pct": 100.0 * float(pct), "exp_makes": lam,
+            "p_over": 100.0 * poisson_p_over(lam, float(line))}
+
