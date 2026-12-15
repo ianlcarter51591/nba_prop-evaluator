@@ -37,7 +37,7 @@ NFL: only "Pinnacle disagrees" fades (it lost both weeks); everything else is LE
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, Optional
+from typing import List, Any, Dict, Mapping, Optional
 
 import numpy as np
 import pandas as pd
@@ -45,10 +45,14 @@ import pandas as pd
 RULE_GAP = 2.5
 BLEND_W = 0.05                    # model weight in the market blend (Dec 11 fit: 0.05 live, 0.00 backtest); the app updates it
 BET, STRONG, FADE, PASS, LEAN = "✅ BET", "⭐ STRONG BET", "🚫 FADE", "⏸️ PASS", "🟡 LEAN"
-SKIP, UNDER = "⛔ SKIP", "🟡 UNDER"
-MODE = "cost"                     # "cost" (Dec 14) or "pinnacle" (the older Pinnacle-agrees rule below)
+SKIP, UNDER, OBSERVE = "⛔ SKIP", "🟡 UNDER", "👀 OBSERVE"
+MODE = "observe"                  # "observe" (Dec 15 default: no blocks, rules as TAGS), "cost" (Strict, Dec 14) or "pinnacle" (older rule)
+MODE_CHOICES: Dict[str, str] = {"👀 Observe: nothing blocked, rules shown as tags": "observe",
+                                "🛡️ Strict: rules block bets (Overs, -160, high 3PA)": "cost"}
+CONS_TAG_MIN, CONS_TAG_MAX = 1.0, 5.0
 MAX_FAV = -160.0                  # your price rule: no Under worse than this
 COST = {"NBA": {"Over": "-10%", "Under": "-2%"}, "NFL": {"Over": "-8%", "Under": "-4%"}}
+VOL_SKIP_P = 45.0                 # 3PM Unders: skip when recent attempts x 3P% give the Over this % chance or more
 # Per-sport rule. NBA: agrees gaps over 2.5 lost money. NFL (1,046 graded props, Nov 19-27): big agrees gaps did NOT lose
 # (+7% to +17%), so no cap; receiving-yards Overs lost 20% (148 picks), even with Pinnacle agreeing (-12%), so they always fade.
 RULES: Dict[str, Dict[str, Any]] = {
@@ -91,8 +95,59 @@ def _num(x: Any) -> Optional[float]:
     return v if np.isfinite(v) else None
 
 
-def cost_verdict(side: str, odds: Optional[float], sport: Optional[str] = None) -> Dict[str, str]:
-    """Dec 14 rule: what the bet is expected to cost (no edge is claimed)."""
+def tags(side: Any, odds: Any, volume_p_over: Any = None, cons_gap: Any = None, sport: Optional[str] = None) -> str:
+    """The rules as labels (Observe mode): what Strict mode would flag, plus the other books' lean. '' when nothing applies."""
+    c = COST.get(sport or SPORT, COST["NBA"])
+    o, v, g = _num(odds), _num(volume_p_over), _num(cons_gap)
+    out: List[str] = []
+    if str(side) in ("Over", "Yes"):
+        out.append(f"⛔ Over ({c['Over']})")
+    if o is not None and o < MAX_FAV:
+        out.append(f"💸 worse than {MAX_FAV:.0f}")
+    if v is not None and v >= VOL_SKIP_P and str(side) == "Under":
+        out.append(f"🎯 high 3PA (Over {v:.0f}%)")
+    if g is not None:
+        if abs(g) > CONS_TAG_MAX:
+            out.append("📰 big gap: check news")
+        elif g >= CONS_TAG_MIN:
+            out.append(f"🤝 books agree +{g:.1f}")
+        elif g <= -CONS_TAG_MIN:
+            out.append(f"⚠️ books disagree {g:.1f}")
+    return " · ".join(out)
+
+
+def tags_column(side: pd.Series, odds: pd.Series, volume_p_over: Optional[pd.Series] = None, cons_gap: Optional[pd.Series] = None,
+                sport: Optional[str] = None) -> pd.Series:
+    vols = volume_p_over if volume_p_over is not None else pd.Series(np.nan, index=side.index)
+    gaps = cons_gap if cons_gap is not None else pd.Series(np.nan, index=side.index)
+    return pd.Series([tags(s, o, v, g, sport) for s, o, v, g in zip(side, odds, vols, gaps)], index=side.index, dtype=object)
+
+
+def observe_verdict(side: str, odds: Optional[float], sport: Optional[str] = None, volume_p_over: Optional[float] = None) -> Dict[str, str]:
+    """Observe mode: no rule blocks the bet; what Strict mode would say is shown as information."""
+    price = f" at {odds:+.0f}" if odds is not None else ""
+    strict = cost_verdict(side, odds, sport, volume_p_over)
+    t = tags(side, odds, volume_p_over, None, sport)
+    return {"level": OBSERVE, "headline": f"{OBSERVE}: {side}{price} (no rule applied)",
+            "why": f"Strict mode would say: {strict['headline']}." + (f" Tags: {t}." if t else "") +
+                   " Everything is logged in Snapshots, so the rules can be judged on your own results before they block anything."}
+
+
+def render_mode_switch(st: Any, key: str = "verdict_mode") -> str:
+    """Observe / Strict switch (top of the page); sets MODE for every verdict in this run. Returns the mode."""
+    global MODE
+    labels = list(MODE_CHOICES)
+    current = st.session_state.get(key, labels[0])
+    choice = st.radio("Verdict rules", labels, index=labels.index(current) if current in labels else 0, horizontal=True, key=key,
+                      help="Observe: every prop gets a plain verdict and the rules appear in the TAGS column. Strict: the rules turn "
+                           "props into ⛔ SKIP.")
+    MODE = MODE_CHOICES.get(choice, "observe")
+    return MODE
+
+
+def cost_verdict(side: str, odds: Optional[float], sport: Optional[str] = None, volume_p_over: Optional[float] = None) -> Dict[str, str]:
+    """Dec 14 rule: what the bet is expected to cost (no edge is claimed). `volume_p_over` (3PM only): P(Over) in % from his last
+    5 games' 3-point attempts x shrunk 3P% (shadow_models.three_volume); an Under at VOL_SKIP_P or more is skipped."""
     sp = sport or SPORT
     c = COST.get(sp, COST["NBA"])
     if str(side) in ("Over", "Yes"):
@@ -102,6 +157,10 @@ def cost_verdict(side: str, odds: Optional[float], sport: Optional[str] = None) 
     if odds is not None and odds < MAX_FAV:
         return {"level": SKIP, "headline": f"{SKIP}: price worse than {MAX_FAV:.0f}",
                 "why": f"{odds:+.0f} breaks your price rule (no worse than {MAX_FAV:.0f}): too much risked for too little."}
+    if volume_p_over is not None and volume_p_over >= VOL_SKIP_P:
+        return {"level": SKIP, "headline": f"{SKIP}: high 3-point volume",
+                "why": f"His recent 3-point attempts x his shooting % give the Over about {volume_p_over:.0f}%: a shooter taking this many "
+                       f"threes clears the line too often for an Under (skip at {VOL_SKIP_P:g}%+)."}
     price = f" at {odds:+.0f}" if odds is not None else ""
     return {"level": UNDER, "headline": f"{UNDER}: {side}{price}, 1/4 unit",
             "why": f"Unders are the cheapest side at DraftKings: about {c['Under']} per bet on average, so this is an entertainment bet, "
@@ -110,12 +169,14 @@ def cost_verdict(side: str, odds: Optional[float], sport: Optional[str] = None) 
 
 
 def verdict(side: str, odds: Any, pin_flag: Any, pin_gap: Any, blend_ev: Any = None, stat: Any = None,
-            sport: Optional[str] = None, model_edge: Any = None) -> Dict[str, str]:
+            sport: Optional[str] = None, model_edge: Any = None, volume_p_over: Any = None) -> Dict[str, str]:
     """{'level', 'headline', 'why'} for betting `side` at `odds` (see module docstring and RULES for the rule).
     `model_edge` = the model's chance minus DraftKings' no-vig chance for `side`, in points (sets STRONG / PASS in NBA)."""
     o, gap, ev, edge = _num(odds), _num(pin_gap), _num(blend_ev), _num(model_edge)
     if MODE == "cost":
-        return cost_verdict(side, o, sport)
+        return cost_verdict(side, o, sport, _num(volume_p_over))
+    if MODE == "observe":
+        return observe_verdict(side, o, sport, _num(volume_p_over))
     flag = str(pin_flag or "").strip()
     rule = RULES.get(sport or SPORT, RULES["NBA"])
     bad = rule["fade"].get((str(stat or "").strip().upper(), str(side)))
@@ -181,16 +242,18 @@ def verdict(side: str, odds: Any, pin_flag: Any, pin_gap: Any, blend_ev: Any = N
 
 
 def column(side: pd.Series, odds: pd.Series, pin_flag: pd.Series, pin_gap: pd.Series, blend_ev: pd.Series,
-           stat: Optional[pd.Series] = None, sport: Optional[str] = None, model_edge: Optional[pd.Series] = None) -> pd.Series:
+           stat: Optional[pd.Series] = None, sport: Optional[str] = None, model_edge: Optional[pd.Series] = None,
+           volume_p_over: Optional[pd.Series] = None) -> pd.Series:
     """The verdict level for each row of a table."""
     stats = stat if stat is not None else pd.Series("", index=side.index)
     edges = model_edge if model_edge is not None else pd.Series(np.nan, index=side.index)
-    return pd.Series([verdict(s, o, f, g, e, st_, sport, me)["level"]
-                      for s, o, f, g, e, st_, me in zip(side, odds, pin_flag, pin_gap, blend_ev, stats, edges)],
+    vols = volume_p_over if volume_p_over is not None else pd.Series(np.nan, index=side.index)
+    return pd.Series([verdict(s, o, f, g, e, st_, sport, me, v)["level"]
+                      for s, o, f, g, e, st_, me, v in zip(side, odds, pin_flag, pin_gap, blend_ev, stats, edges, vols)],
                      index=side.index, dtype=object)
 
 
 def render(st: Any, v: Mapping[str, str]) -> None:
     """The verdict box shown above an evaluation."""
-    show = getattr(st, {BET: "success", STRONG: "success", FADE: "error", LEAN: "info", SKIP: "error", UNDER: "info"}.get(v["level"], "warning"))
+    show = getattr(st, {BET: "success", STRONG: "success", FADE: "error", LEAN: "info", SKIP: "error", UNDER: "info", OBSERVE: "info"}.get(v["level"], "warning"))
     show(f"### {v['headline']}\n{v['why']}")
