@@ -63,8 +63,8 @@ GAP_MIN_LINE = 0.5            # Pinnacle's line at least this far from DraftKing
 MIN_EDGE_DEFAULT = 2.5         # points over DraftKings' no-vig chance: about what -110 needs to beat the juice (the blend shrinks edges)
 BIG_GAP_PP = 2.5              # Pinnacle-agrees picks with gaps over this lost money (Nov 19-28: <= 2.5 won 62%, +10%): hidden by default
 TIMER_CHOICES: Dict[str, int] = {"Off (manual only)": 0, "Every 15 min": 15, "Every 30 min": 30, "Every 60 min": 60}
-ROW_COLS = ["PLAYER", "POS", "STAT", "SIDE", "LINE", "ODDS", "GAME", "P_MODEL", "P_MARKET", "EDGE_PP", "EV_%", "SIX", "OPP", "OPP_RANK", "N_TEAMS", "PIN", "EVENT_ID", "PIN_GAP", "PIN_LINE", "RANK_NOTE", "PIN_EV", "CONS", "CONS_GAP", "CONS_EV", "CONS_N", "INJ", "INJ_NEW", "INJ_BASE", "INJ_EFF", "INJ_TEAM"]
-SHOW_COLS = ["PICK", "VERDICT", "INJURY", "GAME", "ODDS", "BLEND_%", "EV_%", "OPP_VS_POS", "DEF_TAG", "SIX", "PIN", "CONSENSUS", "BOTH"]
+ROW_COLS = ["PLAYER", "POS", "STAT", "SIDE", "LINE", "ODDS", "GAME", "P_MODEL", "P_MARKET", "EDGE_PP", "EV_%", "SIX", "OPP", "OPP_RANK", "N_TEAMS", "PIN", "EVENT_ID", "PIN_GAP", "PIN_LINE", "RANK_NOTE", "PIN_EV", "CONS", "CONS_GAP", "CONS_EV", "CONS_N", "INJ", "INJ_NEW", "INJ_BASE", "INJ_EFF", "INJ_TEAM", "VOL_P_OVER"]
+SHOW_COLS = ["PICK", "VERDICT", "TAGS", "INJURY", "GAME", "ODDS", "BLEND_%", "EV_%", "OPP_VS_POS", "DEF_TAG", "SIX", "PIN", "CONSENSUS", "BOTH"]
 DETAIL_COLS = ["POS", "MODEL_%", "MARKET_%", "EDGE_PP", "MODEL", "MATCHUP", "SCORE"]
 
 
@@ -86,7 +86,8 @@ def make_row(res: Mapping[str, Any], stat: str, line: float, game: str, pos: Opt
     return {"PLAYER": str(res.get("player_name", "")), "POS": pos or "", "STAT": str(stat), "SIDE": side, "LINE": float(line), "ODDS": float(s.get("odds", np.nan)),
             "GAME": str(game or ""), "P_MODEL": float(s.get("p_model", np.nan)), "P_MARKET": float(s.get("p_market", np.nan)),
             "EDGE_PP": float(s.get("edge_pp", np.nan)), "EV_%": float(s.get("ev_pct", np.nan)), "SIX": six.get("score"), "OPP": opp or "",
-            "OPP_RANK": rank, "N_TEAMS": n_teams, "PIN": pin or "", "RANK_NOTE": "" if rank is not None else str(rank_note or "")}
+            "OPP_RANK": rank, "N_TEAMS": n_teams, "PIN": pin or "", "RANK_NOTE": "" if rank is not None else str(rank_note or ""),
+            "VOL_P_OVER": (res.get("three_volume") or {}).get("p_over")}
 
 
 def matchup_score(side: pd.Series, rank: pd.Series, n_teams: pd.Series) -> pd.Series:
@@ -145,7 +146,10 @@ def rank_picks(rows: Sequence[Mapping[str, Any]], w_model: float = DEFAULT_WEIGH
     import verdict
     cal_ev = pd.Series(verdict.calibrated_ev(d["P_MODEL"], d["P_MARKET"], d["ODDS"], w_blend), index=d.index)  # never the raw model
     d["VERDICT"] = verdict.column(d["SIDE"], d["ODDS"], d["PIN"], d["PIN_GAP"], cal_ev, d["STAT"],
-                                  model_edge=pd.to_numeric(d["P_MODEL"], errors="coerce") - pd.to_numeric(d["P_MARKET"], errors="coerce"))
+                                  model_edge=pd.to_numeric(d["P_MODEL"], errors="coerce") - pd.to_numeric(d["P_MARKET"], errors="coerce"),
+                                  volume_p_over=pd.to_numeric(d["VOL_P_OVER"], errors="coerce"))
+    d["TAGS"] = verdict.tags_column(d["SIDE"], d["ODDS"], pd.to_numeric(d["VOL_P_OVER"], errors="coerce"),
+                                    pd.to_numeric(d["CONS_GAP"], errors="coerce") if "CONS_GAP" in d else None)
     return d[ROW_COLS + extra]
 
 
@@ -255,6 +259,7 @@ def display(ranked: pd.DataFrame, top: int = 25, details: bool = False, extra: S
     return pd.DataFrame({
         "PICK": d["PLAYER"].astype(str) + " " + d["SIDE"].astype(str) + " " + d["LINE"].map(lambda x: f"{x:g}") + " " + d["STAT"].astype(str),
         "VERDICT": d["VERDICT"] if "VERDICT" in d else "",
+        "TAGS": d["TAGS"].fillna("").astype(str) if "TAGS" in d else "",
         "TRACK": d["TRACK"].fillna("").astype(str) if "TRACK" in d else "",
         "POS": d["POS"], "GAME": d["GAME"], "ODDS": d["ODDS"].map(lambda x: "" if pd.isna(x) else f"{int(x):+d}"),
         "MODEL_%": d["P_MODEL"].round(1), "MARKET_%": d["P_MARKET"].round(1),
