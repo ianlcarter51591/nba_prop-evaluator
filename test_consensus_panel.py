@@ -27,6 +27,14 @@ class TestPanel(unittest.TestCase):
         self.assertIn("HIGHER", consensus.outlier_note(t.assign(Line=[12.5, 11.5, 11.5, 11.5, 12.5]), 12.5))
         self.assertTrue(consensus.book_table(books(), "Nobody", 10.5, -110, -110).empty)
 
+    def test_alt_lines_collapsed(self) -> None:
+        b = pd.concat([books(), pd.DataFrame({"Book": ["bovada"] * 3, "Player": ["Egor Demin"] * 3, "Line": [10.5, 8.5, 13.5],
+                                              "Over": [-115, -220, 200], "Under": [-115, 165, -275]})], ignore_index=True)
+        t = consensus.book_table(b, "Egor Demin", 10.5, -112, -114, stat="Points")
+        bov = t[t["Book"] == "Bovada"]
+        self.assertEqual(len(bov), 1)
+        self.assertEqual(float(bov["Line"].iloc[0]), 10.5)                     # the main line, not the ladder
+
     def test_fair_american(self) -> None:
         self.assertEqual(consensus.fair_american(0.5), -100)
         self.assertEqual(consensus.fair_american(0.6), -150)
