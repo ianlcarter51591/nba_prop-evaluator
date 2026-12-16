@@ -84,7 +84,7 @@ class TestInputs(unittest.TestCase):
                "minutes_range": {"sd": 8.0}, "game_spread": 12.5}
         out = v2.inputs_from_result(res)
         self.assertEqual(out["V2_MED"], 12.0)
-        self.assertEqual(set(out["V2_FLAGS"].split(";")), {"status", "shaky", "blowout"})
+        self.assertEqual(set(out["V2_FLAGS"].split(";")), {"status", "shaky"})      # no blowout gate (Dec 16 backtest)
 
     def test_from_nfl_result(self) -> None:
         res = {"gamelog_details": [{"stat_value": 50.0}], "season_log": [], "inj": {"self_status": "Probable"}, "role_shift": {"n0": 1}}
