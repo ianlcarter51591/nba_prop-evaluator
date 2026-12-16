@@ -469,7 +469,7 @@ def _render_app_clv(st: Any, snaps: Optional[pd.DataFrame], date_col: str = "GAM
 # ====================================================================================================
 
 BREAK_EVEN = 100.0 * 110.0 / 210.0
-FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Checklist 5/6+ Unders", "Checklist 5/6+ Unders, -130 or better", "Checklist 5/6+ Overs", "🤝 Consensus Unders: 5/6+, books agree +1 to +5, -160 or better", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Matchup: Over vs bottom-10 defense", "Matchup: Under vs top-5 defense", "Matchup ✅ fits the side", "Matchup ⚠️ against the side", "Verdict BET/STRONG + matchup ✅", "Verdict BET/STRONG + matchup ⚠️", "📊 Consensus agrees (3+ books)", "📊 Consensus disagrees (3+ books)", "📊 Consensus + Pinnacle both agree, minus odds", "Verdict BET/STRONG + consensus agrees", "Verdict BET/STRONG + consensus disagrees", "🚑 Teammate newly out since first scan", "🚑 Teammate newly out + Verdict BET/STRONG", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed bets: on the board", "Placed bets: off the board", "Placed parlay legs"]
+FILTERS = ["All props", "Favorites", "SHARP and LEAN", "SHARP only", "Checklist 5/6+ Unders", "Checklist 5/6+ Unders, -130 or better", "Checklist 5/6+ Overs", "🤝 Consensus Unders: 5/6+, books agree +1 to +5, -160 or better", "🧪 v2: passes every gate", "🧪 v2: Unders that pass", "🧪 v2: Overs that pass", "🥊 v1: checklist 5/6+ and model EV > 0", "Best Picks 5/6+ & matchup", "Best Picks 5/6+ & matchup, +EV", "Best Picks 5/6+ & matchup, negative EV", "Verdict: BET picks (current rule)", "Verdict: STRONG BET only", "⭐ Tracker: every STRONG, bet when first shown", "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "⭐ Tracker: STRONG on one scan only", "Rule: Pinnacle agrees, gap ≤ 2.5, minus odds", "Pinnacle agrees, gap up to 2.5", "Pinnacle agrees, gap over 2.5", "Plus-money picks", "Plus money + DraftKings beats Pinnacle (PIN_EV 1%+)", "Rookies (no last season)", "Matchup: Over vs bottom-10 defense", "Matchup: Under vs top-5 defense", "Matchup ✅ fits the side", "Matchup ⚠️ against the side", "Verdict BET/STRONG + matchup ✅", "Verdict BET/STRONG + matchup ⚠️", "📊 Consensus agrees (3+ books)", "📊 Consensus disagrees (3+ books)", "📊 Consensus + Pinnacle both agree, minus odds", "Verdict BET/STRONG + consensus agrees", "Verdict BET/STRONG + consensus disagrees", "🚑 Teammate newly out since first scan", "🚑 Teammate newly out + Verdict BET/STRONG", "Best Picks: Pinnacle agrees", "Best Picks: Pinnacle line differs", "Best Picks top 10", "Best Picks ✓ BOTH", "Placed bets", "Placed bets: on the board", "Placed bets: off the board", "Placed parlay legs"]
 
 
 def _regrade(p: pd.DataFrame, side: pd.Series, price: Any) -> pd.DataFrame:
@@ -553,6 +553,8 @@ CONSENSUS_FILTERS = ("📊 Consensus agrees (3+ books)", "📊 Consensus disagre
                      "Verdict BET/STRONG + consensus agrees", "Verdict BET/STRONG + consensus disagrees")
 CONSENSUS_MIN_BOOKS = 3
 CONS_UNDERS = "🤝 Consensus Unders: 5/6+, books agree +1 to +5, -160 or better"
+V2_FILTERS = ("🧪 v2: passes every gate", "🧪 v2: Unders that pass", "🧪 v2: Overs that pass")
+V1_FILTER = "🥊 v1: checklist 5/6+ and model EV > 0"
 INJURY_FILTERS = ("🚑 Teammate newly out since first scan", "🚑 Teammate newly out + Verdict BET/STRONG")
 
 
@@ -666,6 +668,28 @@ def _filter_picks(d: pd.DataFrame, how: str) -> pd.DataFrame:
         return d[tier.isin(["SHARP", "LEAN"])]
     if how == "SHARP only":
         return d[tier == "SHARP"]
+    if how == V1_FILTER:
+        need = {"TIER_SHOWN", "SHOWN_SIDE", "P_OVER", "P_UNDER", "PM_OVER", "PM_UNDER", "OVER_ODDS", "UNDER_ODDS"}
+        if not need <= set(d.columns):
+            return d.iloc[0:0]
+        over = d["SHOWN_SIDE"].astype(str).str.lower().isin(["over", "yes"])
+        col = lambda c: pd.to_numeric(d[c], errors="coerce")
+        pm_side = pd.Series(np.where(over, col("P_OVER"), col("P_UNDER")), index=d.index) / 100.0
+        model_ev = pm_side * _decimal_series(_shown_odds(d)) - 1.0       # the model's own EV at DraftKings' price (no market blend)
+        t = d["TIER_SHOWN"].astype(str).str.upper()
+        return d[t.isin(["SHARP", "LEAN"]) & (model_ev > 0)]
+    if how in V2_FILTERS:
+        if not {"V2_SIDE", "V2_FAIL"} <= set(d.columns):
+            return d.iloc[0:0]
+        side = d["V2_SIDE"].fillna("").astype(str)
+        ok = side.isin(["Over", "Under"]) & (d["V2_FAIL"].fillna("").astype(str) == "")
+        if how != V2_FILTERS[0]:
+            ok &= side.eq("Under" if "Unders" in how else "Over")
+        p = d[ok]
+        if p.empty:
+            return p
+        price = np.where(p["V2_SIDE"] == "Over", pd.to_numeric(p["OVER_ODDS"], errors="coerce"), pd.to_numeric(p["UNDER_ODDS"], errors="coerce"))
+        return _regrade(p, p["V2_SIDE"], pd.Series(price, index=p.index))    # graded on v2's side, which can differ from the app's
     if how == CONS_UNDERS:
         if not {"CONS_P_OVER", "CONS_N", "SHOWN_SIDE", "OVER_ODDS", "UNDER_ODDS"} <= set(d.columns):
             return d.iloc[0:0]
@@ -772,7 +796,7 @@ def recent(snaps: pd.DataFrame, date_col: str, today: str, how: str = "All props
     return t
 
 
-ALL_TIME_GROUPS: Tuple[str, ...] = ("Placed bets", "🤝 Consensus Unders: 5/6+, books agree +1 to +5, -160 or better", "Checklist 5/6+ Unders, -130 or better", "Checklist 5/6+ Unders", "Checklist 5/6+ Overs",
+ALL_TIME_GROUPS: Tuple[str, ...] = ("Placed bets", "🧪 v2: passes every gate", "🧪 v2: Unders that pass", "🧪 v2: Overs that pass", "🤝 Consensus Unders: 5/6+, books agree +1 to +5, -160 or better", "Checklist 5/6+ Unders, -130 or better", "Checklist 5/6+ Unders", "Checklist 5/6+ Overs",
                                     "Verdict: STRONG BET only", "Verdict: BET picks (current rule)",
                                     "⭐ Tracker: stayed STRONG all day", "⭐ Tracker: dropped out of STRONG", "Placed parlay legs")
 
@@ -832,6 +856,68 @@ def all_time_table(snaps: Optional[pd.DataFrame], date_col: str, today: str,
                      "UNITS": None if c["units"] is None else round(c["units"], 2),
                      "ROI_%": None if c["roi_pct"] is None else round(c["roi_pct"], 1), "SINCE": c["since"]})
     return pd.DataFrame(rows, columns=cols)
+
+
+H2H_START = "2026-12-17"          # first full day with v2 saved in snapshots: both systems judged on the same days only
+H2H_GROUPS: Tuple[Tuple[str, str], ...] = (("v1 (current model)", V1_FILTER), ("v2 (market gates)", V2_FILTERS[0]), ("You (placed bets)", "Placed bets"))
+H2H_ROI_MARGIN = 5.0               # pre-registered (Dec 16): v2 replaces v1 only if its ROI is 5+ points higher AND it beats the close more
+
+
+def head_to_head(snaps: Optional[pd.DataFrame], date_col: str, today: str, start: str = H2H_START) -> pd.DataFrame:
+    """🥊 One row per contestant over the same graded days: PICKS, W-L-P, WIN_%, NEEDED_%, UNITS, ROI_%, ROI_SE, CLV_N, BEAT_CLOSE_%,
+    AVG_CLV_EV_%. Each contestant is graded on its own side at its saved price, 1 unit flat. ROI_SE = sd(units) / sqrt(n)."""
+    cols = ["CONTESTANT", "PICKS", "W", "L", "P", "WIN_%", "NEEDED_%", "UNITS", "ROI_%", "ROI_SE", "CLV_N", "BEAT_CLOSE_%", "AVG_CLV_EV_%"]
+    rows = []
+    for name, how in H2H_GROUPS:
+        d = _all_time_rows(snaps, date_col, today, how, start) if snaps is not None and not snaps.empty else pd.DataFrame()
+        if d.empty:
+            rows.append({"CONTESTANT": name, "PICKS": 0})
+            continue
+        res = d["SHOWN_RESULT"].astype(str)
+        w, l, pu = int((res == "Hit").sum()), int((res == "Miss").sum()), int((res == "Push").sum())
+        u = pick_units(d)["UNITS"].dropna()
+        m = _money(d)
+        clv = compute_clv(d, date_col, today)
+        beat = clv["BEAT"].astype(str)
+        has = beat.isin(["Y", "N"])
+        rows.append({"CONTESTANT": name, "PICKS": w + l + pu, "W": w, "L": l, "P": pu,
+                     "WIN_%": round(100.0 * w / (w + l), 1) if w + l else None,
+                     "NEEDED_%": None if m["price_be_pct"] is None else round(m["price_be_pct"], 1),
+                     "UNITS": None if m["units"] is None else round(m["units"], 2),
+                     "ROI_%": None if m["roi_pct"] is None else round(m["roi_pct"], 1),
+                     "ROI_SE": round(100.0 * float(u.std(ddof=1)) / np.sqrt(len(u)), 1) if len(u) > 1 else None,
+                     "CLV_N": int(has.sum()), "BEAT_CLOSE_%": round(100.0 * float((beat[has] == "Y").mean()), 1) if has.any() else None,
+                     "AVG_CLV_EV_%": round(float(clv["CLV_EV"].mean()), 2) if clv["CLV_EV"].notna().any() else None})
+    return pd.DataFrame(rows, columns=cols)
+
+
+def h2h_call(t: pd.DataFrame) -> str:
+    """Plain-English reading of the head-to-head under the pre-registered rule."""
+    r = t.set_index("CONTESTANT")
+    v1, v2 = r.iloc[0], r.iloc[1]
+    if not v1.get("PICKS") or not v2.get("PICKS") or pd.isna(v1.get("ROI_%")) or pd.isna(v2.get("ROI_%")):
+        return "Not enough graded picks for both systems yet."
+    diff = float(v2["ROI_%"]) - float(v1["ROI_%"])
+    se = float(np.hypot(v1.get("ROI_SE") or 0.0, v2.get("ROI_SE") or 0.0))
+    clv_better = pd.notna(v2.get("BEAT_CLOSE_%")) and pd.notna(v1.get("BEAT_CLOSE_%")) and float(v2["BEAT_CLOSE_%"]) > float(v1["BEAT_CLOSE_%"])
+    noise = f"ROI gap {diff:+.1f} pts; luck alone could move it about ±{2 * se:.0f}"
+    if diff >= H2H_ROI_MARGIN and clv_better:
+        return f"✅ v2 wins under the rule set on Dec 16 ({noise}; v2 also beats the close more often)."
+    if diff <= -H2H_ROI_MARGIN and not clv_better:
+        return f"✅ v1 holds: v2 trails by {-diff:.1f} pts and doesn't beat the close more ({noise})."
+    return f"⏳ Too close to call ({noise}): keep both running 2 more weeks."
+
+
+def render_head_to_head(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: str) -> None:
+    """🥊 v1 vs v2 vs You, from H2H_START."""
+    st.markdown(f"### 🥊 v1 vs v2 vs You (since {H2H_START})")
+    t = head_to_head(snaps, date_col, today)
+    st.dataframe(t, use_container_width=True, hide_index=True)
+    st.markdown(h2h_call(t))
+    st.caption("Same days, each graded on its own side at the DraftKings price saved at scan time (your bets at your price), 1 unit flat. "
+               "v1 = checklist 5/6+ and the model's own EV > 0 on the side the app shows. v2 = props passing every 🧪 gate, on v2's side. "
+               f"Rule set Dec 16: v2 replaces v1 only if its ROI is {H2H_ROI_MARGIN:g}+ points higher AND it beats the closing line more "
+               "often. BEAT_CLOSE_% needs a scan close to tip-off.")
 
 
 def render_all_time(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: str, how: str) -> None:
@@ -989,6 +1075,10 @@ def render_daily(st: Any, snaps: Optional[pd.DataFrame], date_col: str, today: s
         t = by_stat(snaps, day, date_col, how)
         if len(t) > 1:
             st.dataframe(t, use_container_width=True, hide_index=True)
+    try:
+        render_head_to_head(st, snaps, date_col, today)
+    except Exception as e:
+        st.caption(f"Head-to-head unavailable ({str(e)[:80]}).")
     try:
         render_all_time(st, snaps, date_col, today, how)
     except Exception as e:
