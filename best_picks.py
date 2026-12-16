@@ -55,7 +55,8 @@ VIEW_ALL, VIEW_SHARP, VIEW_PIN, VIEW_GAP = "All ranked picks", "5/6 & 6/6 with a
 VIEW_PLUS = "Plus money: DK beats Pinnacle (tracking)"
 VIEW_INJ = "🚑 Teammate newly out (tracking)"
 VIEW_CONS = "🤝 Consensus Unders"
-VIEWS = [VIEW_ALL, VIEW_CONS, VIEW_SHARP, VIEW_PIN, VIEW_GAP, VIEW_PLUS, VIEW_INJ]
+VIEW_V2 = "🧪 v2 passes (tracking)"
+VIEWS = [VIEW_ALL, VIEW_CONS, VIEW_SHARP, VIEW_PIN, VIEW_GAP, VIEW_PLUS, VIEW_INJ, VIEW_V2]
 CONS_GAP_MIN, CONS_GAP_MAX = 1.0, 5.0     # other books rate the Under this many points likelier than DraftKings (Dec 14 scans: +4%, 472)
 CONS_MAX_FAV = -160.0
 PLUS_VALUE_EV = 1.0       # PIN_EV % a plus-money side needs to be listed (DraftKings pays 1%+ more than Pinnacle's fair price)
@@ -63,8 +64,9 @@ GAP_MIN_LINE = 0.5            # Pinnacle's line at least this far from DraftKing
 MIN_EDGE_DEFAULT = 2.5         # points over DraftKings' no-vig chance: about what -110 needs to beat the juice (the blend shrinks edges)
 BIG_GAP_PP = 2.5              # Pinnacle-agrees picks with gaps over this lost money (Nov 19-28: <= 2.5 won 62%, +10%): hidden by default
 TIMER_CHOICES: Dict[str, int] = {"Off (manual only)": 0, "Every 15 min": 15, "Every 30 min": 30, "Every 60 min": 60}
-ROW_COLS = ["PLAYER", "POS", "STAT", "SIDE", "LINE", "ODDS", "GAME", "P_MODEL", "P_MARKET", "EDGE_PP", "EV_%", "SIX", "OPP", "OPP_RANK", "N_TEAMS", "PIN", "EVENT_ID", "PIN_GAP", "PIN_LINE", "RANK_NOTE", "PIN_EV", "CONS", "CONS_GAP", "CONS_EV", "CONS_N", "INJ", "INJ_NEW", "INJ_BASE", "INJ_EFF", "INJ_TEAM", "VOL_P_OVER"]
-SHOW_COLS = ["PICK", "VERDICT", "TAGS", "INJURY", "GAME", "ODDS", "BLEND_%", "EV_%", "OPP_VS_POS", "DEF_TAG", "SIX", "PIN", "CONSENSUS", "BOTH"]
+ROW_COLS = ["PLAYER", "POS", "STAT", "SIDE", "LINE", "ODDS", "GAME", "P_MODEL", "P_MARKET", "EDGE_PP", "EV_%", "SIX", "OPP", "OPP_RANK", "N_TEAMS", "PIN", "EVENT_ID", "PIN_GAP", "PIN_LINE", "RANK_NOTE", "PIN_EV", "CONS", "CONS_GAP", "CONS_EV", "CONS_N", "INJ", "INJ_NEW", "INJ_BASE", "INJ_EFF", "INJ_TEAM", "VOL_P_OVER",
+            "OVER_ODDS", "UNDER_ODDS", "CONS_P_OVER", "V2_MED", "V2_FLAGS"]
+SHOW_COLS = ["PICK", "VERDICT", "V2", "TAGS", "INJURY", "GAME", "ODDS", "BLEND_%", "EV_%", "OPP_VS_POS", "DEF_TAG", "SIX", "PIN", "CONSENSUS", "BOTH"]
 DETAIL_COLS = ["POS", "MODEL_%", "MARKET_%", "EDGE_PP", "MODEL", "MATCHUP", "SCORE"]
 
 
@@ -87,7 +89,18 @@ def make_row(res: Mapping[str, Any], stat: str, line: float, game: str, pos: Opt
             "GAME": str(game or ""), "P_MODEL": float(s.get("p_model", np.nan)), "P_MARKET": float(s.get("p_market", np.nan)),
             "EDGE_PP": float(s.get("edge_pp", np.nan)), "EV_%": float(s.get("ev_pct", np.nan)), "SIX": six.get("score"), "OPP": opp or "",
             "OPP_RANK": rank, "N_TEAMS": n_teams, "PIN": pin or "", "RANK_NOTE": "" if rank is not None else str(rank_note or ""),
-            "VOL_P_OVER": (res.get("three_volume") or {}).get("p_over")}
+            "VOL_P_OVER": (res.get("three_volume") or {}).get("p_over"),
+            "OVER_ODDS": float(sides["Over"].get("odds", np.nan)), "UNDER_ODDS": float(sides["Under"].get("odds", np.nan)),
+            **_v2_inputs(res)}
+
+
+def _v2_inputs(res: Mapping[str, Any]) -> Dict[str, Any]:
+    """V2_MED / V2_FLAGS for the 🧪 v2 gates (blank if v2_verdict.py isn't uploaded)."""
+    try:
+        import v2_verdict
+        return v2_verdict.inputs_from_result(res)
+    except Exception:
+        return {"V2_MED": None, "V2_FLAGS": ""}
 
 
 def matchup_score(side: pd.Series, rank: pd.Series, n_teams: pd.Series) -> pd.Series:
@@ -109,7 +122,8 @@ def rank_picks(rows: Sequence[Mapping[str, Any]], w_model: float = DEFAULT_WEIGH
     """Score and sort candidate rows (see module docstring). Returns ROW_COLS plus BLEND_%, MODEL, MATCHUP, SCORE, BOTH.
     With `w_blend` the edge, EV and BOTH use the market-blended chance; otherwise BLEND_% equals the model chance."""
     import prop_review as cal
-    extra = ["BLEND_%", "MODEL", "MATCHUP", "SCORE", "BOTH", "SHARP", "RANK", "PIN_AGREE", "LINE_GAP", "GAP_FAVORS", "GAP_MATCH", "VERDICT"]
+    extra = ["BLEND_%", "MODEL", "MATCHUP", "SCORE", "BOTH", "SHARP", "RANK", "PIN_AGREE", "LINE_GAP", "GAP_FAVORS", "GAP_MATCH", "VERDICT",
+             "V2_SIDE", "V2_EV", "V2_PASS", "V2_FAIL", "V2"]
     d = pd.DataFrame(list(rows))
     if d.empty:
         return pd.DataFrame(columns=ROW_COLS + extra)
@@ -150,7 +164,34 @@ def rank_picks(rows: Sequence[Mapping[str, Any]], w_model: float = DEFAULT_WEIGH
                                   volume_p_over=pd.to_numeric(d["VOL_P_OVER"], errors="coerce"))
     d["TAGS"] = verdict.tags_column(d["SIDE"], d["ODDS"], pd.to_numeric(d["VOL_P_OVER"], errors="coerce"),
                                     pd.to_numeric(d["CONS_GAP"], errors="coerce") if "CONS_GAP" in d else None)
+    d = d.join(_v2_columns(d))
     return d[ROW_COLS + extra]
+
+
+def _v2_columns(d: pd.DataFrame) -> pd.DataFrame:
+    """🧪 v2 gate columns (tracking only). Rows from an older scan lack both prices: their v2 cell says so."""
+    blank = pd.DataFrame({"V2_SIDE": "", "V2_EV": np.nan, "V2_PASS": False, "V2_FAIL": "", "V2": ""}, index=d.index)
+    try:
+        import v2_verdict
+    except ImportError:
+        return blank
+    out = v2_verdict.assess(d)
+    stale = pd.to_numeric(d["OVER_ODDS"], errors="coerce").isna() | pd.to_numeric(d["UNDER_ODDS"], errors="coerce").isna()
+    out.loc[stale, ["V2_SIDE", "V2_FAIL"]] = ""
+    out.loc[stale, "V2_PASS"] = False
+    out.loc[stale, "V2"] = "🧪 rescan"
+    return out
+
+
+def v2_passes(rows: Sequence[Mapping[str, Any]], w_model: float = DEFAULT_WEIGHT, w_blend: Optional[float] = None) -> pd.DataFrame:
+    """🧪 Every prop that passes all v2 gates, shown on the v2 side (SIDE / ODDS switched to it), highest v2 EV first."""
+    r = rank_picks(rows, w_model, -1e9, w_blend)
+    if r.empty:
+        return r
+    r = r[r["V2_PASS"].astype(bool)].copy()
+    r["SIDE"] = r["V2_SIDE"]
+    r["ODDS"] = np.where(r["V2_SIDE"] == "Over", r["OVER_ODDS"], r["UNDER_ODDS"])
+    return r.sort_values(["V2_EV", "SCORE"], ascending=[False, False]).reset_index(drop=True)
 
 
 def sharp_picks(rows: Sequence[Mapping[str, Any]], w_model: float = DEFAULT_WEIGHT, w_blend: Optional[float] = None) -> pd.DataFrame:
@@ -259,6 +300,8 @@ def display(ranked: pd.DataFrame, top: int = 25, details: bool = False, extra: S
     return pd.DataFrame({
         "PICK": d["PLAYER"].astype(str) + " " + d["SIDE"].astype(str) + " " + d["LINE"].map(lambda x: f"{x:g}") + " " + d["STAT"].astype(str),
         "VERDICT": d["VERDICT"] if "VERDICT" in d else "",
+        "V2": d["V2"].fillna("").astype(str) if "V2" in d else "",
+        "V2_EV": pd.to_numeric(d.get("V2_EV", pd.Series(np.nan, index=d.index)), errors="coerce").map(lambda x: "" if pd.isna(x) else f"{x:+.1f}%"),
         "TAGS": d["TAGS"].fillna("").astype(str) if "TAGS" in d else "",
         "TRACK": d["TRACK"].fillna("").astype(str) if "TRACK" in d else "",
         "POS": d["POS"], "GAME": d["GAME"], "ODDS": d["ODDS"].map(lambda x: "" if pd.isna(x) else f"{int(x):+d}"),
@@ -502,6 +545,7 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
         plusv = plus_value(rows, w, wb)
         injv = injury_new(rows, w, wb)
         consv = cap_per_game(consensus_unders(rows, w, wb), per_game)
+        v2v = cap_per_game(v2_passes(rows, w, wb), per_game)
         if just_scanned and track is not None:
             try:                                  # every scanned prop, not just the shown ones, so a pick that drops out is seen
                 track(rank_picks(rows, w, -1e9, wb))
@@ -514,21 +558,21 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
             except Exception as e:
                 st.caption(f"Couldn't save this list for grading ({str(e)[:80]}).")
         n_hidden = 0
-        view_rows = {VIEW_SHARP: sharp, VIEW_PIN: agrees, VIEW_GAP: gaps, VIEW_PLUS: plusv, VIEW_INJ: injv, VIEW_CONS: consv}.get(view_name)
+        view_rows = {VIEW_SHARP: sharp, VIEW_PIN: agrees, VIEW_GAP: gaps, VIEW_PLUS: plusv, VIEW_INJ: injv, VIEW_CONS: consv, VIEW_V2: v2v}.get(view_name)
         n_big = n_plus = 0
         if hide_plus and view_rows is None:
             plus = plus_money(ranked)
             n_plus = int(plus.sum())
             ranked = ranked[~plus].reset_index(drop=True)
-        if view_rows is not None and hide_plus and view_name not in (VIEW_PLUS, VIEW_INJ, VIEW_CONS):
+        if view_rows is not None and hide_plus and view_name not in (VIEW_PLUS, VIEW_INJ, VIEW_CONS, VIEW_V2):
             plus = plus_money(view_rows)
             n_plus = int(plus.sum())
             view_rows = view_rows[~plus].reset_index(drop=True)
         if view_rows is not None:
-            ev_ok = pd.to_numeric(view_rows["EV_%"], errors="coerce") > 0
+            ev_ok = (pd.to_numeric(view_rows["EV_%"], errors="coerce") > 0) | (view_name == VIEW_V2)   # v2 has its own price gate
             n_hidden = int((~ev_ok).sum()) if hide_neg else 0
             ranked = view_rows[ev_ok].reset_index(drop=True) if hide_neg else view_rows
-            if hide_big:
+            if hide_big and view_name != VIEW_V2:
                 big = pd.to_numeric(ranked["PIN_GAP"], errors="coerce").abs() > cap
                 n_big = int(big.sum())
                 ranked = ranked[~big].reset_index(drop=True)
@@ -537,7 +581,14 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
                 VIEW_GAP: "have a Pinnacle line half a point or more from DraftKings'",
                 VIEW_PLUS: f"are plus money with DraftKings paying {PLUS_VALUE_EV:g}%+ more than Pinnacle's fair price",
                 VIEW_INJ: "have a teammate (a regular) newly ruled out since your first scan today",
-                VIEW_CONS: f"are 5/6+ Unders that the other books also favor by {CONS_GAP_MIN:g} to {CONS_GAP_MAX:g} points, at -160 or better"}.get(view_name, "")
+                VIEW_CONS: f"are 5/6+ Unders that the other books also favor by {CONS_GAP_MIN:g} to {CONS_GAP_MAX:g} points, at -160 or better",
+                VIEW_V2: "pass every 🧪 v2 gate"}.get(view_name, "")
+        if view_name == VIEW_V2:
+            st.info("🧪 v2 (tracking only until the Dec 29 review). A prop is listed when the other books' fair price makes DraftKings' "
+                    "side worth 0%+ for an Under or +3%+ for an Over (+3% either side for combos), the price is -160 or better, his shrunk "
+                    "median isn't on the other side of the line, and his minutes aren't in doubt (role change, injury tag; shaky minutes or "
+                    "blowout risk block Overs). ⚡ = a teammate newly out. The side shown is v2's side, which can differ from the "
+                    "VERDICT column. Needs consensus books in the scan. Every scanned prop's v2 result is saved in snapshots.")
         if view_name == VIEW_CONS:
             st.info("🤝 Your best-supported Unders: the checklist (5/6+) and the rest of the market (FanDuel, BetMGM, Caesars, Pinnacle ...) both "
                     "lean Under, by a modest 1-5 points. In your scans this group went 269-203, about +4%: promising, not proven. ¼ unit, max "
@@ -570,7 +621,8 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
                      "Pinnacle's prices, which come with each board), or switch to All ranked picks.")
                     if filtered_view else "No prop clears the minimum edge right now. Lower it to see more.")
         else:
-            extra = {VIEW_PIN: ("PIN_EDGE",), VIEW_GAP: ("PIN_VS_DK", "FAVORS"), VIEW_PLUS: ("PIN_EV", "PIN_EDGE"), VIEW_INJ: ("INJ_EFFECT",)}.get(view_name, ())
+            extra = {VIEW_PIN: ("PIN_EDGE",), VIEW_GAP: ("PIN_VS_DK", "FAVORS"), VIEW_PLUS: ("PIN_EV", "PIN_EDGE"), VIEW_INJ: ("INJ_EFFECT",),
+                     VIEW_V2: ("V2_EV",)}.get(view_name, ())
             if track_labels is not None:
                 try:
                     ranked = ranked.assign(TRACK=track_labels(ranked).to_numpy())
