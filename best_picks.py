@@ -586,8 +586,8 @@ def render(st: Any, *, stats: Sequence[str], default_stats: Sequence[str], list_
         if view_name == VIEW_V2:
             st.info("🧪 v2 (tracking only until the Dec 29 review). A prop is listed when the other books' fair price makes DraftKings' "
                     "side worth 0%+ for an Under or +3%+ for an Over (+3% either side for combos), the price is -160 or better, his shrunk "
-                    "median isn't on the other side of the line, and his minutes aren't in doubt (role change, injury tag; shaky minutes or "
-                    "blowout risk block Overs). ⚡ = a teammate newly out. The side shown is v2's side, which can differ from the "
+                    "median isn't on the other side of the line, and his minutes aren't in doubt (role change or injury tag; shaky "
+                    "minutes block Overs). ⚡ = a teammate newly out. The side shown is v2's side, which can differ from the "
                     "VERDICT column. Needs consensus books in the scan. Every scanned prop's v2 result is saved in snapshots.")
         if view_name == VIEW_CONS:
             st.info("🤝 Your best-supported Unders: the checklist (5/6+) and the rest of the market (FanDuel, BetMGM, Caesars, Pinnacle ...) both "
