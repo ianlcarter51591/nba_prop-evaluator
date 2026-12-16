@@ -12,7 +12,7 @@ Gates, all must pass for a side:
     3 median  m = (n10 * median(last 10) + N_SEASON_MED * median(season)) / (n10 + N_SEASON_MED), tol = max(0.5, MED_TOL * line)
               Under fails if m > line + tol; Over fails if m < line - tol
     4 minutes role change or a questionable/doubtful tag fails both sides; shaky minutes (CV = sd / projected minutes >
-              SHAKY_CV) and blowout risk (|spread| >= BLOWOUT_SPREAD with projected minutes >= STARTER_MIN) fail the Over only
+              SHAKY_CV) fail the Over only. (No blowout gate: the spread barely predicts lost minutes, see inputs_from_result.)
     6 juice   DraftKings price worse than MAX_FAV fails
 News (5) is a tag, not a gate: ⚡ when a teammate is newly out (INJ_NEW) — the one spot DraftKings may be slow.
 Side shown: the passing side with the higher EV (ties -> Under); with no passing side, the side with the higher EV and its
@@ -79,12 +79,8 @@ def inputs_from_result(res: Mapping[str, Any], spread: Optional[float] = None) -
             flags.append("shaky")
     except (TypeError, ValueError, ZeroDivisionError):
         pass
-    sp = res.get("game_spread") if spread is None else spread
-    try:
-        if sp is not None and pm is not None and abs(float(sp)) >= BLOWOUT_SPREAD and float(pm) >= STARTER_MIN:
-            flags.append("blowout")
-    except (TypeError, ValueError):
-        pass
+    # Blowout gate removed Dec 16: the minutes backtest (18,397 player-games, 2024-26) found a 12-point spread costs a starter only
+    # 0.3 min vs his average game (15 points: 0.8), so the spread doesn't predict lost minutes well enough to block Overs.
     return {"V2_MED": shrunk_median(recent, season), "V2_FLAGS": ";".join(flags)}
 
 
