@@ -86,6 +86,7 @@ import odds_backtest
 import model_backtest
 import anchor
 import stale_backtest
+import minutes_backtest
 import recent_form
 import news_backtest
 import pin_check
@@ -478,6 +479,16 @@ def _split_att(v: Any) -> float:
     return parse_val(s.split("-")[1]) if "-" in s else 0.0
 
 
+def _abs_margin(info: Mapping[str, Any]) -> float:
+    """Final margin in points (absolute) from ESPN game-log event info; NaN when ESPN gives no score."""
+    try:
+        return abs(float(info["homeTeamScore"]) - float(info["awayTeamScore"]))
+    except (KeyError, TypeError, ValueError):
+        pass
+    m = re.match(r"\s*(\d+)\s*-\s*(\d+)", str(info.get("score", "")))
+    return abs(float(m.group(1)) - float(m.group(2))) if m else float("nan")
+
+
 def _espn_fetch_logs(pid: str, season: Optional[int] = None) -> pd.DataFrame:
     resp = requests.get(ESPN_GAMELOG_URL.format(pid=pid), params={"season": season} if season else {}, headers=ESPN_HEADERS, timeout=12)
     resp.raise_for_status()
@@ -508,6 +519,7 @@ def _espn_fetch_logs(pid: str, season: Optional[int] = None) -> pd.DataFrame:
                         "FGA": _split_att(rec.get("FG", 0)), "FTA": _split_att(rec.get("FT", 0)), "TOV": parse_val(rec.get("TO")),
                         "FGM": _split_made(rec.get("FG", 0)), "FTM": _split_made(rec.get("FT", 0)),
                         "MINUTES": parse_val(rec.get("MIN")),
+                        "MARGIN": _abs_margin(info),
                         "OPPONENT": f"{sep} {opp}",
                         "DATE": (lambda d: d.isoformat() if d else str(info.get("gameDate", ""))[:10])(_to_et_date(info.get("gameDate", ""))),
                     })
@@ -801,7 +813,8 @@ def build_backtest_frame(player_logs: Dict[Tuple[str, int], pd.DataFrame], sched
     ratios = (d[BT_STATS] / g[BT_STATS].transform("mean")).replace([np.inf, -np.inf], np.nan)
     ratios.columns = [f"R_{c}" for c in BT_STATS]
     raw = d[BT_STATS].add_prefix("X_")
-    return pd.concat([d[["PID", "SEASON", "DATE", "OWN_B2B", "OPP_B2B", "HOME"]], ratios, raw], axis=1)
+    margin = pd.to_numeric(d["MARGIN"], errors="coerce") if "MARGIN" in d else pd.Series(np.nan, index=d.index)
+    return pd.concat([d[["PID", "SEASON", "DATE", "OWN_B2B", "OPP_B2B", "HOME"]], margin.rename("MARGIN"), ratios, raw], axis=1)
 
 
 def _ols_cluster(X: np.ndarray, y: np.ndarray, groups: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -2059,6 +2072,7 @@ def evaluate_nba_prop(player_name: str, stat_category: str, line: float, over_od
         days_rest: Optional[int] = (game_day - prev_date).days if prev_date else None
         return {
             "player_name": player_name, "mean": float(np.mean(sims)), "median": float(np.median(sims)), "minutes_range": minutes_range,
+            "game_spread": game_spread,
             "verdict": "PLAY" if ev > 0 else "PASS", "best_side": side_txt, "ev_pct": ev * 100.0,
             "edge_pp": (p_cond - dv_side) * 100.0, "p_model": p_cond * 100.0, "p_market": dv_side * 100.0,
             "fair_odds": prob_to_american(p_cond), "kelly_pct": kelly_fraction(p_w, p_l, odds_side) * 100.0,
@@ -2556,10 +2570,12 @@ def render_matchup_injury(res: Dict[str, Any], stat_category: str) -> None:
             text = (f"**Key absence: {with_pos(key['name'])}** ({key['status']}, {key['usg']:.0f}% usage, {key['mpg']:.0f} mpg). "
                     f"His minutes and shots go mostly to teammates at his position. ")
             if w.get("n"):
-                text += (f"Without him this season: **{w['avg']:.1f}** in {w['minutes']:.0f} min over {w['n']} game(s)"
-                         + (f" (with him: {w['with_avg']:.1f})" if w.get("with_avg") is not None else "") + ". ")
+                unit = str(stat_category).lower()
+                text += (f"Without him this season: **{w['avg']:.1f} {unit}** in {w['minutes']:.0f} min over {w['n']} game(s)"
+                         + (f" (with him: {w['with_avg']:.1f} {unit})" if w.get("with_avg") is not None else "") + ". ")
                 if b:
-                    text += (f"Projection blended {b['weight']:.0%} toward those games: {b['mu_model']:.1f} → **{b['mu']:.1f}**.")
+                    text += (f"{stat_category} projection blended {b['weight']:.0%} toward those games: {b['mu_model']:.1f} → "
+                             f"**{b['mu']:.1f} {unit}**.")
             else:
                 text += "No games without him yet this season, so the role change rests on the minutes/usage shift above alone."
             st.info(text)
@@ -3376,6 +3392,10 @@ def render_backtest() -> None:
                     f"N_PRIOR_RATE_BY_STAT: Dict[str, float] = {json.dumps(by_stat)}", language="python")
     elif pw is not None:
         st.warning("Not enough player-seasons with a prior season. Select at least two completed seasons (e.g. 2025 and 2024) and more players per team.")
+    st.markdown("---")
+    minutes_backtest.render(st, lambda: load_backtest_dataset(int(n_per_team), tuple(sorted(seasons))),
+                            decay=DECAY, window=WINDOW, n0=float(st.session_state.get("n0_applied", (N_PRIOR_RATE, N_PRIOR_MIN))[1]))
+    st.markdown("---")
     active = ss.get("b2b_effects")
     st.markdown("**Active parameters**" + (" (backtested)" if active else " (default assumptions)"))
     own, opp = (active or {}).get("own", B2B_OWN_EFFECT), (active or {}).get("opp", B2B_OPP_BOOST)
@@ -3616,10 +3636,23 @@ def render_verdict(res: Dict[str, Any], stat: str, line: float, over: float, und
     vol = res.get("three_volume") or {}
     verdict.render(st, verdict.verdict(side, over if side in ("Over", "Yes") else under, a.get("FLAG"), a.get("GAP_PP"), ev, stat,
                                        model_edge=edge, volume_p_over=vol.get("p_over")))
+    render_v2(res, stat, line, over, under)
     if vol:
         st.caption(f"🎯 3-point volume: {vol['att_recent']:.1f} attempts over his last {int(vol['games'])} games × {vol['pct']:.0f}% "
                    f"= {vol['exp_makes']:.1f} expected makes → Over {line:g} about {vol['p_over']:.0f}% "
                    f"(Unders are skipped at {verdict.VOL_SKIP_P:g}%+).")
+
+
+def render_v2(res: Dict[str, Any], stat: str, line: float, over: float, under: float) -> None:
+    """🧪 v2 gates for this prop (tracking line under the verdict; skipped if v2_verdict.py isn't uploaded)."""
+    try:
+        import v2_verdict
+        c = cons_assessment(res, stat, line, over, under) or {}
+        inp = v2_verdict.inputs_from_result(res)
+        r = v2_verdict.one(float(line), float(over), float(under), c.get("CONS_P_OVER"), c.get("CONS_N"), stat, inp["V2_MED"], inp["V2_FLAGS"])
+        v2_verdict.render(st, r, inp["V2_MED"], float(line))
+    except Exception:
+        pass
 
 
 def render_pin_panel(res: Dict[str, Any], ctx: Dict[str, Any]) -> None:
@@ -3791,7 +3824,7 @@ def _bp_evaluate(game: Any, stat: str, name: str, line: float, over: float, unde
         a = pin_check.for_player(ss.get("pin_summary"), name, line, over, under, row["SIDE"], stat=stat)
         row.update(PIN=a["FLAG"], PIN_GAP=a.get("GAP_PP"), PIN_LINE=a.get("PIN_LINE"), PIN_EV=a.get("PIN_EV"))
         c = consensus.for_player(ss.get("cons_summary"), name, line, over, under, row["SIDE"], stat=stat)
-        row.update(CONS=c["FLAG"], CONS_GAP=c.get("CONS_GAP"), CONS_EV=c.get("CONS_EV"), CONS_N=c.get("CONS_N"))
+        row.update(CONS=c["FLAG"], CONS_GAP=c.get("CONS_GAP"), CONS_EV=c.get("CONS_EV"), CONS_N=c.get("CONS_N"), CONS_P_OVER=c.get("CONS_P_OVER"))
         row.update(_bp_injury_fields(name, res))
     return row
 
